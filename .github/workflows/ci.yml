@@ -49,7 +49,6 @@ jobs:
 
   llm-review:
     runs-on: ubuntu-latest
-    if: ${{ secrets.ARENA_MODEL_API_KEY != '' }}
     env:
       ARENA_MODEL_API_KEY: ${{ secrets.ARENA_MODEL_API_KEY }}
       ARENA_MODEL_BASE_URL: ${{ vars.ARENA_MODEL_BASE_URL || 'https://amr-link.open-design.ai/v1' }}
@@ -60,4 +59,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run five LLM review agents
-        run: python scripts/ci_agents.py
+        run: |
+          if [ -z "${ARENA_MODEL_API_KEY}" ]; then
+            echo "ARENA_MODEL_API_KEY secret is not configured; skipping LLM review agents"
+            exit 0
+          fi
+          python scripts/ci_agents.py
