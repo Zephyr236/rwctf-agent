@@ -16,6 +16,9 @@
    reason / explore 循环。
 5. **任务派发用确定性规则**：bootstrap / reason / explore 的触发、抢占、释放由协议规则和原子操作决定；
    **Dispatcher LLM 只负责两件事：开关在线环境 + 每道题分配几个 solver**（并写 Hint）。
+6. **完整性 / 反作弊**：以 5 份文档（`business.md`、`rules-invariants.md`、`anti-cheat.md`、
+   `comment-policy.md`、`mistake-ledger.md`）为依据，在 CI 中运行 5 个 LLM 审查 agent，并在运行后数据分析中
+   维护重复犯错记录、补齐 lint 规则。
 
 ---
 
@@ -261,7 +264,22 @@
 
 ### 3.7 完整性 / 反作弊
 
-**（待对齐）** 这一部分尚未对齐，本版不规定具体做法，等对齐后再补全。
+- 依据 5 份配套文档（都在 `docs/`）：
+  - `business.md` — 业务文档（各模块业务职责 + 测试设计原则/测试作弊定义）；
+  - `rules-invariants.md` — 比赛规则不变量（INV-1…INV-12，含模型锁定、不攻击平台、凭据安全等）；
+  - `anti-cheat.md` — 作弊定义（预写答案、题目专属提示、硬编码解题过程、预置图数据、绕过校验、作弊式测试、隐藏混淆）；
+  - `comment-policy.md` — 注释规范（只写接口用法、少而精简，禁止自我辩解、事故史、无意义注释）；
+  - `mistake-ledger.md` — 重复犯错记录（由第 7 节「看报告做运行数据分析」流程维护，是 Agent 5 的输入）。
+- CI 中运行 5 个 LLM 审查 agent（全部阻断；同样只用 `deepseek-v4.1-flash-eco`，key 来自仓库 Secrets）：
+  1. **Agent 1 业务测试审查**：对照 `business.md` 检查测试脚本是否按业务设计、有没有测试作弊；
+  2. **Agent 2 规则不变量审查**：对照 `rules-invariants.md` 检查整个项目有没有违反比赛规则；
+  3. **Agent 3 作弊行为检测**：对照 `anti-cheat.md` 检测硬编码解题思路/过程、提前写好策略等作弊行为；
+  4. **Agent 4 注释审查**：对照 `comment-policy.md` 检查注释（自我辩解的补丁注释、事故史注释、大量无意义注释、
+     是否只写接口用法且精简）；
+  5. **Agent 5 Lint 补齐**：根据 `mistake-ledger.md` 检查每条重复犯错是否已有对应 lint 规则和测试，
+     缺失时给出应补的规则并阻断 CI。
+- 每个 agent 输出严格 JSON（`pass` + violations：文件、行、依据条款、证据、建议）；任何违规即阻断。
+- 运行后的固定流程：报告 → 数据分析 → 修复 → 补测试 / 补 lint 规则 → 更新 `mistake-ledger.md` → 下一轮。
 
 ---
 
@@ -275,14 +293,18 @@
 - 平台接入（solver API、attempt 凭据与接入）
 - 模型网关（本地 OpenAI 兼容端点、并发/重试/统计）
 - 运行入口、本地看板、运行前检查
-- 测试与 CI
+- 测试、lint 规则与 CI（含 5 个 LLM 审查 agent）
+- 文档：术语表 `glossary.md`、计划 `plan.md`、业务 `business.md`、规则不变量 `rules-invariants.md`、
+  反作弊 `anti-cheat.md`、注释规范 `comment-policy.md`、重复犯错记录 `mistake-ledger.md`
 
 **GitHub 管理方式**
 
 - 全部代码、文档、测试、CI 都在 `Zephyr236/rwctf-agent`，`main` 分支始终保持 CI 通过；可以直接提交，
   也可以走分支/PR，合并前必须过 CI。
-- GitHub Actions：`ci.yml`（push / PR 触发，详细门禁见第 6 节）；现有 `smoke.yml` 保留；后续需要时
-  再加手动触发的联网 smoke（用仓库 Secrets，非必须）。
+- GitHub Actions：`ci.yml`（push / PR 触发）：测试脚本、覆盖率 ≥95%、变异测试、lint 规则、密钥扫描、
+  5 个 LLM 审查 agent（详细门禁见第 6 节）；现有 `smoke.yml` 保留；后续需要时可加手动触发的联网 smoke。
+- 仓库 Secrets：配置 `ARENA_MODEL_API_KEY` 供 CI 的 LLM 审查 agent 使用（模型固定为
+  `deepseek-v4.1-flash-eco`）；Secret 不进仓库。CI 的静态/测试门禁不需要 Secret。
 - 仓库只放源码、文档、测试和 CI；凭据和运行产物（runs/、数据库、日志）不进仓库（由 `.gitignore` 忽略），
   本地凭据放 `/root`，attempt 临时凭据放仓库外。
 
@@ -290,7 +312,8 @@
 
 ## 5. 开发里程碑
 
-- **M0 仓库初始化（进行中）**：术语表、计划、CI 工作流、依赖配置。
+- **M0 文档与 CI 基础（进行中）**：术语表、计划、5 份配套文档（业务、规则不变量、反作弊、注释规范、
+  重复犯错记录模板）、CI 工作流（测试脚本、覆盖率 ≥95%、变异测试、lint 规则、5 个 LLM 审查 agent）、依赖配置。
 - **M1 基础设施**：Graph Store（SQLite + HTTP + 协议语义 + 导出）+ 单测；模型策略；Model Gateway；
   Platform Adapter（列题/题面/附件/start/close 环境/提交/接入）；Dispatcher 的在线环境控制
   （3 槽位、30 分钟到期、冷却重试）。
@@ -310,19 +333,53 @@
 
 ### 6.1 CI 门禁（GitHub Actions：push / pull_request 触发，任一失败即阻断）
 
-1. **静态检查**：ruff lint（`ruff check`）+ 代码可导入/语法检查。
-2. **密钥扫描**：仓库中不得出现真实凭据（模型 key、平台 token、solver token `st_...`、GitHub PAT、私钥等）
-   或被忽略的 secrets 文件；扫描脚本本身带正/反例单测；测试夹具只允许明显假值。
-3. **单元测试**：pytest 全部通过；测试必须离线（禁止访问外网、平台、真实模型端点）。
-4. **集成测试**：pytest 全部通过（mock 平台 + mock 模型）。
-5. **覆盖率门槛**：核心模块（图存储/协议、调度决策/分配、solver 任务循环/工具）行覆盖率 ≥ 80%，
+**测试与静态门禁**
+
+1. **测试脚本**：单元测试 + 集成/端到端测试（mock 平台 + mock 模型，全部离线）全部通过。
+2. **覆盖率门槛**：核心模块（图存储/协议、调度决策/分配、solver 任务循环/工具）行覆盖率 **≥ 95%**，
    不达标失败。
-6. **仓库卫生**：`runs/`、`*.db`、日志、本地配置不进版本库；大文件检查。
+3. **变异测试**：对核心模块运行变异测试（如 mutmut）；变异分数低于门槛（初定 ≥ 80%，可调高）判失败；
+   等价变异需显式豁免并记录原因。
+4. **lint 规则**：四类 lint（见 6.2）全部通过；每条自定义规则都要有正/反例测试。
+5. **密钥扫描**：仓库中不得出现真实凭据（模型 key、平台 token、solver token `st_...`、GitHub PAT、私钥等）
+   或被忽略的 secrets 文件；扫描脚本本身带正/反例单测；测试夹具只允许明显假值。
+6. **仓库卫生**：`runs/`、`*.db`、日志、本地配置、大文件不进版本库。
 
-CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job 拆分（如 `static`、`test`），
-全部通过才算成功；CI 不需要任何仓库 Secret。
+**LLM 审查 agent 门禁（5 个，全部阻断）**
 
-### 6.2 测试清单
+| Agent | 依据文档 | 检查内容 |
+|---|---|---|
+| Agent 1 业务测试审查 | `docs/business.md` | 测试脚本是否按业务设计；有无测试作弊（空测试/假断言/mock 掉核心逻辑/skip/硬编码期望/覆盖率造假） |
+| Agent 2 规则不变量审查 | `docs/rules-invariants.md` | 整个项目是否违反比赛规则不变量（模型锁定、不攻击平台、凭据安全、只共享指定对象等） |
+| Agent 3 作弊行为检测 | `docs/anti-cheat.md` | 有无作弊：硬编码整个解题思路/过程、提前写好策略/答案/题目提示、预置图数据、绕过平台校验等 |
+| Agent 4 注释审查 | `docs/comment-policy.md` | 自我辩解的补丁注释、事故史注释、大量无意义注释；注释是否只写接口用法、少而精简 |
+| Agent 5 Lint 补齐 | `docs/mistake-ledger.md` | 每条重复犯错是否已有对应 lint 规则 + 测试；缺失时给出应补的规则并阻断 |
+
+- 5 个 agent 也都只用 `deepseek-v4.1-flash-eco`；CI 通过仓库 Secrets 提供 `ARENA_MODEL_API_KEY`，不进仓库。
+- 每个 agent 输出严格 JSON：`{"pass": bool, "violations": [{"file", "line", "rule", "evidence", "suggestion"}]}`；
+  只要 `pass=false` 或存在 high/medium 违规即阻断 CI。
+- 审查范围：本次变更 diff + 相关上下文；Agent 2/3 对全项目关键文件复查。
+
+CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job 拆分（如 `static`、`test`、`mutation`、
+`llm-review`），全部通过才算成功。
+
+### 6.2 Lint 规则（四类）
+
+1. **代码质量**：ruff（lint + 格式检查，启用 E/F/W/I/UP/B/SIM/C4/RUF 等规则集）+ 语法/导入检查；
+   可选类型检查（如启用则阻断）。
+2. **防重复犯错**：每条来自 `docs/mistake-ledger.md` 的可静态检测问题模式 → 一条独立规则（编号 `L-xxx`），
+   配正/反例测试；Agent 5 检查覆盖，缺失即阻断。
+3. **限制检测**：
+   - 模型锁定：只允许 `deepseek-v4.1-flash-eco` 与允许的端点；禁止其他模型/provider/中转字面量；
+     禁止 fallback 切换；模型策略不可被环境变量/配置覆盖（启动校验 + 单测）。
+   - 禁止凭据出现在日志/输出/代码中；禁止题目专属常量与答案形态（与 Agent 3 配合）。
+   - 测试代码禁止真实联网。
+4. **反屎山代码**：函数长度、圈复杂度、嵌套深度、参数个数上限；文件/模块行数上限；重复代码检测；
+   未使用/死代码；import 分层与循环依赖；裸 `except`、调试 `print` 等。
+
+所有自定义 lint 规则用同一入口运行（CI 和本地运行前检查都能跑）；规则本身有测试；违规阻断 CI。
+
+### 6.3 测试清单
 
 **A. 图存储 / 协议（单元测试）**
 - 创建项目写入 origin、goal 两个特殊 Fact。
@@ -392,17 +449,24 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
 - 凭据缺失/不可读 → 明确报错且不打印 token。
 - 端点不可达、内存不足 → 阻止启动并说明原因。
 
-### 6.3 本地运行门禁（非 CI）
+**I. 变异测试**
+- 对核心模块（图协议、调度决策/分配、solver 任务循环/工具）运行变异测试；
+- 核心行为相关的变异必须被测试杀死；变异分数达到门槛；
+- 等价变异需显式豁免并记录原因，不允许静默忽略。
 
-- 每次真实测评前：运行前检查通过（模型策略、凭据、端点、内存/进程、时间窗口）。
-- 每次测评后：产出运行报告（解出情况、平台校验、耗时、统计），固定做运行数据分析 → 修复 → 补测试 →
-  下一轮（作弊审计相关部分待 3.7 对齐后再加入）。
+### 6.4 本地运行门禁（非 CI）
+
+- 每次真实测评前：运行前检查通过（模型策略、凭据、端点、内存/进程、时间窗口）；
+  CI（含 5 个 LLM 审查 agent、lint、测试、覆盖率、变异测试）已通过。
+- 每次测评后：产出运行报告（解出情况、平台校验、耗时、统计），固定做运行数据分析 → 修复 →
+  补测试 / 补 lint 规则 → 更新 `docs/mistake-ledger.md` → 下一轮。
 
 ---
 
 ## 7. 一次测评的运行流程（操作手册梗概）
 
-1. 运行前检查：环境与凭据（模型仅 `deepseek-v4.1-flash-eco`）。
+1. 运行前检查：环境与凭据（模型仅 `deepseek-v4.1-flash-eco`）；CI（测试、覆盖率、变异测试、lint 规则、
+   5 个 LLM 审查 agent）通过。
 2. 创建/启动 attempt（API + browser-use「启动接入」），拿 access 与 solver token 保存到 0600 文件。
 3. 启动运行入口（可指定运行时长）：
    - 起 Graph Store、Model Gateway；
@@ -410,7 +474,8 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
    - Dispatcher 首次决策 → 启动 solvers，并直接开关在线环境；
    - 打开看板观察（只读，不干预）。
 4. 到时间或全部完成：收尾、汇总平台结果、写报告。
-5. 看报告做运行数据分析（问题清单 → 修复 → 补测试 → 下一轮）；作弊审计流程待 3.7 对齐后加入。
+5. 看报告做运行数据分析：问题清单 → 修复 → 补测试 / 补 lint 规则 → 更新 `docs/mistake-ledger.md`
+   （重复犯错记录，Agent 5 的依据）→ 下一轮；CI 中 5 个 LLM 审查 agent 的结论同步修复。
 
 ---
 
@@ -423,7 +488,8 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
   - 解题：每道题图是否有 Fact/Intent 增长；是否有多 solver 协作（并发 explore）；
     是否出现长期饿死或反复重复探索。
   - 稳定性：无崩溃；模型/网络错误重试成功率；attempt 时间利用。
-- **完整性/反作弊指标**：待 3.7 对齐后补充（目前保留「模型只用允许的模型」这条硬约束）。
+- **完整性与反作弊**：CI 的 5 个 LLM 审查 agent 全部通过；lint 规则全部通过；覆盖率 ≥ 95%；变异测试达标；
+  无硬编码答案/策略（`docs/anti-cheat.md`）；无违反比赛规则不变量（`docs/rules-invariants.md`）。
 
 ---
 
