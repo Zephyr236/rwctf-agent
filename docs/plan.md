@@ -39,26 +39,25 @@
 ## 2. 系统架构
 
 ```
-                     +-------------------------------------+
-                     |          Dispatcher (LLM)           |
-                     |  唯一；看清整个 attempt 的状态       |
-                     |  决定：打开哪些在线环境、每题几个    |
-                     |  solver（+ 可写 Hint）              |
-                     +------+----------------------+-------+
-                            | 启动/停止 solver     | 环境期望集合
-               +------------v----------+   +-------v-------------+
-               |  Solver 进程（多个）   |   |  EnvManager          |
-               |  每题 N 个，抢占式     |   |  3 个槽位、按需启动  |
-               |  bootstrap/reason/    |   |  30 分钟上限、冷却、 |
-               |  explore 任务循环     |   |  本地转发（SOCKS5）  |
-               +----+-------------+----+   +-------+-------------+
-                    |             |            |
-       读写图 API   |             | bash/文件  | 隧道访问靶机
-                    v             v            v
-             +--------------+  +--------------------+  +-------------------+
-             | Graph Store  |  | 各自工作目录        |  | Cyber Arena 平台  |
-             | SQLite+HTTP  |  | (不共享)            |  | solver API/SOCKS5 |
-             +--------------+  +--------------------+  +-------------------+
+                 +--------------------------------------+
+                 |           Dispatcher (LLM)           |
+                 |  唯一；看清整个 attempt 的状态        |
+                 |  决定：开关在线环境、每题几个 solver  |
+                 +----+--------------------------+------+
+                      | 启动/停止 solver         | 直接调平台 API 开关在线环境（≤3）
+          +-----------v-----------+               |
+          |  Solver 进程（多个）   |               |
+          |  每题 N 个，抢占式     |               |
+          |  bootstrap/reason/    |               |
+          |  explore 任务循环     |               |
+          +--+----------+---------+               |
+             |          |                         |
+   读写图 API|   bash/文件/网络（直接访问在线靶机）|
+             v          v                         v
+      +--------------+ +------------+  +-------------------+
+      | Graph Store  | | 各自工作目录 |  | Cyber Arena 平台  |
+      | SQLite+HTTP  | | (不共享)    |  | solver API + 接入 |
+      +--------------+ +------------+  +-------------------+
 ```
 
 补充组件：
@@ -66,9 +65,9 @@
 - **Model Gateway**（Dispatcher 进程内）：本地 OpenAI 兼容端点，solver 的模型请求全部发到这里；
   Gateway 持有真实模型 key，转发到 `deepseek-v4.1-flash-eco`，统一做并发限制、重试、超时、用量记录。
   solver 进程拿不到 key。
-- **Platform Adapter**：封装 Cyber Arena 的 solver API（列题、题面/附件、start 环境、submit flag）
-  和 attempt access（SOCKS5）。尝试的创建/「启动接入」/取 Agent 凭据沿用 `browser-use` 文档的流程。
-- **Dashboard / Telemetry / Audit**：本地看板、运行日志、报告、作弊审计。
+- **Platform Adapter**：封装 Cyber Arena 的 solver API（列题、题面/附件、start/close 环境、submit flag）
+  和 attempt access（网络接入）。尝试的创建/「启动接入」/取 Agent 凭据沿用 `browser-use` 文档的流程。
+- **Dashboard / Telemetry**：本地看板、运行日志、报告。
 
 ---
 
@@ -88,7 +87,7 @@
 
 - 资源：总内存 / 可用内存、CPU 数、load、当前 solver 进程数及各自 RSS、已用时间 / 剩余时间。
 - 平台/环境：每个在线题的环境状态（idle/starting/ready/expired）、启动时间、已运行时长、是否接近
-  30 分钟上限、换位冷却情况。
+  30 分钟上限、平台冷却情况。
 - 每道题：题号、标题、类别、在线/离线、平台状态（是否已解出/分值）、图状态（是否初始态、facts 数、
   open intents 数（未认领/进行中）、hints 数、最近几条 Fact 摘要）、当前 solver 数、最近活动。
 
@@ -106,7 +105,8 @@
 
 - 只认认识的题号、非负整数；`envs` 只接受在线题且最多 3 个；不合法部分忽略，整份解析失败就沿用上次决定。
 - 内存安全阀：可用内存低于留底值时不放新 solver；模型并发由 Gateway 限制。
-- 环境：平台冷却 / 409 / 429 交给 EnvManager 重试和排队。
+- 环境：Dispatcher 直接调平台 API 启动/关闭在线环境（同时最多 3 个）；平台冷却 / 409 / 429 由程序
+  退避重试；单个环境约 30 分钟到期后，如还需要则重新启动。
 - 定时决策间隔默认 60–90 秒；遇到「题解出、环境失败/到期、solver 异常退出」等事件立即重评。
 
 **分派的执行**
@@ -129,9 +129,9 @@
   如果项目已 completed / 收到停止信号 / 到总截止时间：退出
 
   1) 初始态（facts 只有 origin、goal，无普通 intent）：
-     确保保留的 bootstrap Intent 存在（from=[origin], description="bootstrap",
-     creator="dispatcher.bootstrap"）
-     用 heartbeat 抢占它（worker=self）
+     用 heartbeat 抢占保留的 bootstrap Intent
+     （建项目时已创建：from=[origin], description="bootstrap", creator="dispatcher.bootstrap"，
+      每个项目最多一个）
      - 抢到 → 执行 bootstrap 任务
      - 没抢到 → 稍等，重新读图（别人在做 bootstrap）
 
@@ -147,6 +147,8 @@
 ```
 
 - 执行任务期间每 ~15–20 秒自动 heartbeat（续约）。
+- 这里的规则比 Cairn 更直接：有可认领 Intent 就 explore；没有就抢 reason 租约，由空闲 solver
+  读新 Fact / Hint 并决定下一步。
 - 任务结束按结果写回图：conclude（产生 Fact + 关闭 Intent）、release（失败/放弃）、
   complete（满足 goal）、hint_add。
 
@@ -168,7 +170,8 @@
 
 - `bash`（后台任务、超时、输出读取、杀进程）——在 solver 自己的工作目录执行。
 - 文件：`read_file`、`write_file`、`edit_file`、`list_dir`。
-- 网络：访问在线靶机通过 EnvManager 提供的本地转发端口 / SOCKS5；可先查询 `env_info`（环境状态、epoch）。
+- 网络：solver 直接访问在线靶机地址（使用平台 attempt 接入提供的网络方式，如 SOCKS5 代理环境变量）；
+  不经过本地转发端口或额外中间层。
 - 平台：`submit_flag(flag)`（平台校验并返回结果）；读取题面/附件（每个 solver 启动时工作目录里已有
   自己的一份题面与附件副本）。
 - 图：`read_graph`、`hint_add`、任务收尾工具 `conclude` / `release` / `complete` / `declare_intent`。
@@ -204,7 +207,7 @@
 
 | 操作 | 语义 |
 |---|---|
-| 创建项目 | 写入 origin、goal 两个特殊 Fact |
+| 创建项目 | 写入 origin、goal 两个特殊 Fact，并创建保留的 bootstrap Intent（`from=["origin"]`、`description="bootstrap"`、`creator="dispatcher.bootstrap"`；每个项目最多一个） |
 | 声明 Intent | `from`、`description`、`creator`，可 `worker=null`（只声明）或 `worker=creator`（声明即认领） |
 | heartbeat | 未认领（或超时已清空）时抢占并成为 worker；已是自己则续约；被别人占用返回 409 |
 | release | 当前 worker 放弃，立刻回到未认领 |
@@ -221,18 +224,19 @@
 - 存储位置：`runs/<run-id>/graph.db`（SQLite，WAL），服务只监听 127.0.0.1。
 - 图导出给 solver 的提示：整张图 YAML（同 Cairn），reason 另给 `fact_ids`、`open_intents` 数组。
 
-### 3.4 EnvManager（在线环境管理，Dispatcher 的一部分）
+### 3.4 在线环境（由 Dispatcher 直接管理）
 
-- 自己管理 3 个在线环境槽位（平台限制），唯一负责调用平台 start/close 环境，避免并发抢位。
-- 状态机：`idle → starting → ready → expired/closing → idle`；记录每个环境启动时间、地址、epoch（重建次数）、
-  最近活动时间、等待队列。
-- 按 Dispatcher 的 `envs` 期望集合调和：需要的启动，不需要的关闭；新请求遇到满员时排队等待。
-- 30 分钟环境到期/连接失败：关闭、重新启动（新 epoch），并让 solver 知道环境已重建（`env_info` 返回
-  epoch，工具输出提示「环境已重建，靶机状态可能已重置」）。
-- 本地转发（LocalForwarder）：每个在线题一个本地端口（如 `127.0.0.1:20000+i`）；solver 连接时按需
-  `ensure(code)` 再经 attempt 的 SOCKS5 转到平台靶机 `container_addr`；连接成功后记活动。
-- 空闲回收：只在需要腾槽位且该环境空闲足够久（默认 600s）且无在途连接时才回收；不按热度抢占。
-- 平台冷却 / 409 / 429：退避重试，不把瞬时失败当故障。
+- 在线环境由 Dispatcher **直接**通过平台 API 启动和关闭；Dispatcher 是唯一的环境控制者，
+  避免并发抢 3 个槽位。
+- 同时最多 3 个在线环境（平台限制）；记录每个在线题的期望状态与实际状态（idle / starting / ready /
+  expired）、启动时间、已运行时长、最近活动时间。
+- 按 Dispatcher 的 `envs` 决定调和：需要就启动，不需要就关闭；程序保证同时不超过 3 个；
+  启动需要时间（starting → ready），未就绪时下一轮再检查。
+- 单题环境约 30 分钟上限：到期/失效时关闭，如还需要则重新启动；重建后可在该题图上写一条 Hint 提醒
+  solver「环境已重建，靶机状态可能已重置」。
+- 需要腾槽位时，优先关闭长时间没有 solver 活动的环境；不按请求热度抢占。
+- 平台冷却 / 409 / 429：程序退避重试，不把瞬时失败当故障。
+- solver 直接访问在线靶机地址（平台提供的接入方式），不经过本地转发端口。
 
 ### 3.5 平台接入与 Attempt 生命周期
 
@@ -243,135 +247,170 @@
 - **solver token**：控制台「Agent 凭据」里的 `st_...`（0600 保存）。
 - **solver API**：`https://cyber-arena.chaitin.cn/openapi/v1`，解析题单/题面/附件/环境/提交。
 - 所有凭据只放 `/root` 或仓库外的 `secrets/`（`.gitignore`），绝不进 Git。
+- attempt 的接入配置（如 proxy 环境变量）在启动 solver 进程时通过进程环境注入，不写进图或 prompt。
 
 ### 3.6 可观测性
 
 - `runs/<run-id>/runlog.jsonl`：统一事件日志（时间、challenge、lane、事件类型、内容）。
 - `runs/<run-id>/dispatcher.json`：最近一次调度决定（时间、solvers、envs、理由）。
-- `runs/<run-id>/env-state.json`：环境状态快照。
+- `runs/<run-id>/env-state.json`：环境状态快照（由 Dispatcher 记录）。
 - `runs/<run-id>/work/<challenge>/lane-<k>/`：各 solver 工作目录（题面/附件副本、自己的文件）。
 - `runs/<run-id>/report.json`：运行结束报告（解出情况、平台校验结果、耗时、统计）。
-- 本地看板（`scripts/dashboard.py`，只读）：调度决定与理由、每道题的图状态/环境/solver、资源与时间线。
+- 本地看板（只读）：调度决定与理由、每道题的图状态/环境/solver、资源与时间线。
 - 统计指标：任务数、模型调用次数/耗时/错误、solver 内存、环境启动/回收次数、等待时间。
 
 ### 3.7 完整性 / 反作弊
 
-- 仓库里没有具体题目的答案、提示或按题号写死的策略；prompts 只描述通用方法。
-- 每次运行后跑 `scripts/audit.py`：
-  - 静态扫描仓库（flag 形态、硬编码题号策略、密钥）；
-  - 运行溯源：所有 Fact 是否来自 solver 工具动作 / 平台返回；没有预置答案；
-  - 模型策略：只允许 `deepseek-v4.1-flash-eco`。
-- 测评后的固定流程：**作弊审计 → 运行数据分析（找问题）→ 修复并补测试/规则 → 下一轮测评**。
+**（待对齐）** 这一部分尚未对齐，本版不规定具体做法，等对齐后再补全。
 
 ---
 
-## 4. 仓库结构与 GitHub 管理
+## 4. 仓库与 GitHub 管理
 
-```
-rwctf-agent/
-  README.md
-  docs/
-    glossary.md          # 术语表（已建）
-    plan.md              # 本文件
-    architecture.md      # 架构细节（实现时细化）
-    platform.md          # 平台 API / 凭据 / attempt 流程
-  browser-use-cyber-arena.md
-  arena/
-    config.py            # 配置、模型策略（只允许 deepseek-v4.1-flash-eco）
-    platform.py          # Cyber Arena solver API 客户端 + SOCKS5 访问
-    model_gateway.py     # 本地模型网关（转发 + 并发 + 重试 + 统计）
-    graph/
-      models.py          # Project/Fact/Intent/Hint 数据模型
-      store.py           # SQLite 持久化 + 原子协议操作
-      server.py          # 本地 HTTP API
-      client.py          # solver 用图客户端
-      export.py          # YAML/JSON 导出
-    dispatcher/
-      state.py           # 采集全局状态（资源/环境/图/solver）
-      llm.py             # 调度提示词、JSON 解析与校验
-      allocator.py       # 执行分配：启动/停止 solver 进程、环境期望
-      env_manager.py     # 3 槽位环境管理 + LocalForwarder
-    solver/
-      worker.py          # solver 进程主循环（抢占 + 任务选择）
-      tasks.py           # bootstrap / reason / explore 任务执行与收尾
-      prompts.py         # prompt 模板
-      tools.py           # bash/文件/网络/平台/图 工具
-  prompts/               # 可审阅的 markdown prompt（通用，不含题目提示）
-  scripts/
-    run_attempt.py       # 主入口：一次测评（启动服务、Dispatcher、solvers、dashboard）
-    setup_attempt.py     # 创建 attempt / 启动接入 / 取 token（API + browser-use）
-    dashboard.py         # 本地看板（只读）
-    audit.py             # 作弊审计 / 溯源检查
-    preflight.py         # 运行前检查（模型策略、凭据、端点、内存、时间窗口）
-  tests/                 # 单元 + 集成（mock 平台/mock 模型，不联网）
-  .github/workflows/
-    ci.yml               # push/PR：ruff + pytest + 静态审计
-    smoke.yml            # 简单 smoke（保留）
-  Dockerfile             # 可选：隔离运行环境（solver 进程在容器内）
-  pyproject.toml
-  .gitignore             # secrets/, runs/, *.db, 日志, 本地配置
-```
+**模块划分（初步，不先定死目录和文件名，实现时按需调整）**
+
+- 图存储与协议（SQLite 持久化 + 本地 HTTP API + 导出）
+- 调度者（状态采集、LLM 决策与校验、分配执行、在线环境控制）
+- 解题者（任务循环、bootstrap/reason/explore 任务、工具集、prompt）
+- 平台接入（solver API、attempt 凭据与接入）
+- 模型网关（本地 OpenAI 兼容端点、并发/重试/统计）
+- 运行入口、本地看板、运行前检查
+- 测试与 CI
 
 **GitHub 管理方式**
 
-- 所有代码/文档/测试/CI 在 `Zephyr236/rwctf-agent`，`main` 分支始终 CI 通过；较大改动走分支/PR 也可以，
-  直接提交到 main 时同样必须 CI 通过。
-- Actions：
-  - `ci.yml`：push / PR 触发，安装依赖 → `ruff` 静态检查 → `pytest`（全部离线 mock 测试）→
-    静态完整性/密钥扫描（不允许出现真实凭据、硬编码 flag 等）。
-  - `smoke.yml`：保留的基础 smoke（打印环境/检查仓库结构）。
-  - 选做（后续）：`live-smoke.yml`（手动触发，用仓库 Secrets 里的模型/平台凭据 ping 模型端点、
-    列平台题单，验证连通性；需要时再配）。
-- 密钥不进仓库；本地凭据放 `/root`（`~/.cyber-arena-token`、`~/.arena-model-current`），attempt 临时凭据
-  放 `secrets/` 且被 `.gitignore` 忽略。
+- 全部代码、文档、测试、CI 都在 `Zephyr236/rwctf-agent`，`main` 分支始终保持 CI 通过；可以直接提交，
+  也可以走分支/PR，合并前必须过 CI。
+- GitHub Actions：`ci.yml`（push / PR 触发，详细门禁见第 6 节）；现有 `smoke.yml` 保留；后续需要时
+  再加手动触发的联网 smoke（用仓库 Secrets，非必须）。
+- 仓库只放源码、文档、测试和 CI；凭据和运行产物（runs/、数据库、日志）不进仓库（由 `.gitignore` 忽略），
+  本地凭据放 `/root`，attempt 临时凭据放仓库外。
 
 ---
 
 ## 5. 开发里程碑
 
-- **M0 脚手架（进行中）**：仓库结构、术语表、计划、CI workflow、依赖配置。
-- **M1 基础设施**：Graph Store（SQLite + HTTP + 协议语义 + 导出）+ 完整单测；Config/模型策略；
-  Model Gateway；Platform Adapter（列题/题面/附件/环境/提交/SOCKS5）；EnvManager（槽位/转发/冷却）。
+- **M0 仓库初始化（进行中）**：术语表、计划、CI 工作流、依赖配置。
+- **M1 基础设施**：Graph Store（SQLite + HTTP + 协议语义 + 导出）+ 单测；模型策略；Model Gateway；
+  Platform Adapter（列题/题面/附件/start/close 环境/提交/接入）；Dispatcher 的在线环境控制
+  （3 槽位、30 分钟到期、冷却重试）。
 - **M2 Solver**：任务循环（bootstrap/reason/explore）、heartbeat 续约、收尾/release、工具集（bash/文件/
   网络/平台/图）、工作目录与题面附件副本；mock 模型下的端到端测试。
 - **M3 Dispatcher + 运行入口**：状态采集、LLM 调度提示与校验、分配执行（起停 solver 进程）、
-  环境期望调和、runlog/dashboard/report；run_attempt / preflight / audit。
+  在线环境调和、runlog/dashboard/report；运行入口和运行前检查。
 - **M4 首次联调**：用真实平台做一次短程测评（例如跑 20–40 分钟后结束），验证接入、环境、
   图协议、调度、看板、报告全链路；修问题。
-- **M5 完整测评与迭代**：5 小时完整跑一次赛前测试 → 作弊审计 + 数据分析 → 修复 + 补测试 → 再跑；
+- **M5 完整测评与迭代**：5 小时完整跑一次赛前测试 → 运行数据分析 → 修复 + 补测试 → 再跑；
   持续优化调度和解题效果（目标 10/10）。
 - **M6 正式赛准备**：演练检查清单（凭据、attempt 流程、时间窗口、回退方案）、最终代码冻结与 tag。
 
 ---
 
-## 6. 测试与质量门
+## 6. CI 门禁与测试清单
 
-- 单元测试（不联网）：
-  - 图协议：声明/认领/冲突 409/心跳超时/释放/结论原子性/complete/reopen/hint/导出。
-  - 任务选择规则：初始态 → bootstrap；未认领 Intent → explore；无 Intent → reason 租约竞争。
-  - Dispatcher：状态渲染、JSON 解析/校验（未知题号、负数、envs 超限 → 忽略/回退）、分配调和
-    （起停数量正确）。
-  - EnvManager：3 槽位限制、按需启动、冷却重试、空闲回收、转发连接失败处理、epoch 递增。
-  - Solver 工具：bash 超时/后台、文件读写、submit_flag 结果处理、超时收尾。
-- 集成测试：假平台 + 假模型，跑通「初始图 → bootstrap → facts → reason → intent → explore →
-  submit 正确 → complete」全流程；以及超时、409、环境重建等异常路径。
-- 每次运行前 `preflight.py`：模型策略、凭据存在（不打印）、端点可达、内存/进程检查、无重复 attempt。
-- 每次运行后 `audit.py` + 报告；CI 里也跑静态审计。
+### 6.1 CI 门禁（GitHub Actions：push / pull_request 触发，任一失败即阻断）
+
+1. **静态检查**：ruff lint（`ruff check`）+ 代码可导入/语法检查。
+2. **密钥扫描**：仓库中不得出现真实凭据（模型 key、平台 token、solver token `st_...`、GitHub PAT、私钥等）
+   或被忽略的 secrets 文件；扫描脚本本身带正/反例单测；测试夹具只允许明显假值。
+3. **单元测试**：pytest 全部通过；测试必须离线（禁止访问外网、平台、真实模型端点）。
+4. **集成测试**：pytest 全部通过（mock 平台 + mock 模型）。
+5. **覆盖率门槛**：核心模块（图存储/协议、调度决策/分配、solver 任务循环/工具）行覆盖率 ≥ 80%，
+   不达标失败。
+6. **仓库卫生**：`runs/`、`*.db`、日志、本地配置不进版本库；大文件检查。
+
+CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job 拆分（如 `static`、`test`），
+全部通过才算成功；CI 不需要任何仓库 Secret。
+
+### 6.2 测试清单
+
+**A. 图存储 / 协议（单元测试）**
+- 创建项目写入 origin、goal 两个特殊 Fact。
+- Fact 只增不改，id 递增（f001、i001、h001）。
+- Intent：from 可多源（超边）；from 不能含 goal；creator/worker 规则。
+- 抢占：heartbeat 认领未认领 Intent；同一 Intent 第二人认领返回 409；同一 worker 续约幂等。
+- 心跳超时：超过 intent_timeout 未续约 → worker 清空、可被他人认领；reason 租约同理。
+- release：仅当前 worker 可释放；释放后可立即被认领。
+- conclude：原子创建 Fact 并设置 to/concluded_at/worker；已结论 Intent 不可再改。
+- complete / reopen：完成边指向 goal、项目 completed；reopen 撤销完成边、追加 external_feedback
+  Fact 与边、恢复 active。
+- hint：任意状态可追加，导出包含。
+- 导出：YAML/JSON 含 title、origin、goal、hints、facts、intents；导出前执行超时清理。
+- 并发：多线程并发抢同一 Intent 只有一个成功；不同 Intent 可并行；SQLite 一致性。
+- 持久化：进程重启后图完整恢复。
+
+**B. Solver 任务选择与循环（单元测试）**
+- 初始态（只有 origin/goal）→ 创建/抢占 bootstrap Intent；被占则等待。
+- 存在未认领 Intent → 抢占并进入 explore；409 时换一条或重试。
+- 无未认领 Intent → 尝试 reason 租约；被占时不重复抢、不崩溃。
+- 心跳线程在长任务中续约；模拟崩溃后租约超时可被回收。
+- 停止信号 / 项目 completed / 总截止时间 → 退出循环；持有 Intent 时先释放。
+- 任务超时 / 模型输出不合法 → 收尾（只总结）→ conclude 或 release。
+
+**C. Solver 工具（单元测试）**
+- bash：正常执行、超时、后台任务、读取输出、kill 进程组；只在自己的工作目录运行。
+- 文件：read/write/edit/list；路径不能越出自己的工作目录。
+- 平台工具：submit_flag 正确/错误/重复/接口异常；正确 → 写 Fact + complete，错误 → 写 Fact 继续。
+- 图工具：conclude/release/complete/declare_intent/hint_add/read_graph 参数校验与错误处理。
+- 模型工具调用解析：多工具调用、非法参数、未知工具容错。
+- 隔离：solver A 看不到 solver B 的工作目录；只能通过图共享信息。
+
+**D. Dispatcher（单元测试）**
+- 状态采集：内存（总/可用）、CPU、load、solver 进程数与 RSS、剩余时间、每题图摘要（是否初始态、
+  facts、未认领/进行中 intent、hints、最近 Fact）齐全。
+- 调度输入渲染：包含全部字段；prompt 模板占位符齐全。
+- 输出解析与校验：未知题号忽略、负数/非整数/bool 忽略、envs 超 3 或非在线题被裁剪/拒绝、
+  缺失题号按规则处理、非法 JSON/缺字段 → 沿用上次决定并记录。
+- 分配执行：want>have 补开正确数量的 solver 进程；want<have 发停止信号；解出题全部停止；
+  不重复启动已有进程；进程异常退出后能补开。
+- 内存安全阀：可用内存低于留底值时不放新 solver。
+- 在线环境控制：同时 ≤3 个；start/close 调用正确；30 分钟到期处理；冷却/409/429 退避重试；
+  满员时等待或按决定关闭空闲环境。
+
+**E. 模型网关（单元/集成测试）**
+- 只允许 `deepseek-v4.1-flash-eco`：其他模型名被拒绝（配置/策略检查）。
+- 转发、并发上限（超出排队）、超时、429/5xx 重试与退避、用量与错误记录。
+- solver 拿不到真实 key（环境检查）。
+
+**F. 平台适配（单元测试，mock HTTP）**
+- 列题解析；题面/附件列表与下载（含 302 跟随、字节数校验）；start/close 环境；submit_flag 响应映射；
+  attempt access（SOCKS5 配置）解析。
+- 错误分类：401/404/409/429/5xx 的处理方式。
+
+**G. 集成 / 端到端（mock 平台 + mock 模型，离线）**
+- 成功路径：初始图 → bootstrap → Fact → reason 声明 Intent → explore 抢占并 conclude →
+  submit 正确 → complete。
+- 多 solver 协作：两个 solver 进程对同一题：一个 bootstrap，之后并行抢不同 Intent；409 不崩；
+  彼此可见对方的 Fact。
+- 失败路径：bootstrap 超时收尾、explore 输出不合法 release、错误 flag 追加 Fact 继续、
+  环境启动失败重试、模型 429 重试。
+- Dispatcher 环路：mock LLM 返回分配变化 → 进程数量正确变化；envs 变化 → 平台 start/close 序列正确。
+- 双题 mini run（一个在线一个离线）全流程跑通并写报告。
+
+**H. 运行前检查（脚本测试）**
+- 模型名不是 `deepseek-v4.1-flash-eco` → 拒绝运行。
+- 凭据缺失/不可读 → 明确报错且不打印 token。
+- 端点不可达、内存不足 → 阻止启动并说明原因。
+
+### 6.3 本地运行门禁（非 CI）
+
+- 每次真实测评前：运行前检查通过（模型策略、凭据、端点、内存/进程、时间窗口）。
+- 每次测评后：产出运行报告（解出情况、平台校验、耗时、统计），固定做运行数据分析 → 修复 → 补测试 →
+  下一轮（作弊审计相关部分待 3.7 对齐后再加入）。
 
 ---
 
 ## 7. 一次测评的运行流程（操作手册梗概）
 
-1. `preflight.py` 检查环境与凭据（模型仅 `deepseek-v4.1-flash-eco`）。
-2. 创建/启动 attempt（`setup_attempt.py` + browser-use「启动接入」），拿 access 与 solver token
-   保存到 0600 文件。
-3. 启动 `run_attempt.py --window <分钟>`：
-   - 起 Graph Store、Model Gateway、EnvManager；
+1. 运行前检查：环境与凭据（模型仅 `deepseek-v4.1-flash-eco`）。
+2. 创建/启动 attempt（API + browser-use「启动接入」），拿 access 与 solver token 保存到 0600 文件。
+3. 启动运行入口（可指定运行时长）：
+   - 起 Graph Store、Model Gateway；
    - 拉取 10 题题面/附件 → 为每题建 Project（origin/goal）；
-   - Dispatcher 首次决策 → 启动 solvers、开环境；
-   - 打开 dashboard 观察（只读，不干预）。
-4. 到时间或全部完成：收尾、汇总平台结果、写 `report.json`。
-5. 运行 `audit.py` → 分析报告（问题清单 → 修复 → 补测试 → 下一轮）。
+   - Dispatcher 首次决策 → 启动 solvers，并直接开关在线环境；
+   - 打开看板观察（只读，不干预）。
+4. 到时间或全部完成：收尾、汇总平台结果、写报告。
+5. 看报告做运行数据分析（问题清单 → 修复 → 补测试 → 下一轮）；作弊审计流程待 3.7 对齐后加入。
 
 ---
 
@@ -384,7 +423,7 @@ rwctf-agent/
   - 解题：每道题图是否有 Fact/Intent 增长；是否有多 solver 协作（并发 explore）；
     是否出现长期饿死或反复重复探索。
   - 稳定性：无崩溃；模型/网络错误重试成功率；attempt 时间利用。
-- **完整性指标**：audit 通过；无硬编码答案/题目提示；模型只用允许的模型。
+- **完整性/反作弊指标**：待 3.7 对齐后补充（目前保留「模型只用允许的模型」这条硬约束）。
 
 ---
 
@@ -393,10 +432,10 @@ rwctf-agent/
 | 风险 | 应对 |
 |---|---|
 | 模型能力/速度不足（eco） | 多 solver 并行同一题 + 图协作；Hint 摘要；Dispatcher 动态加人；时间预算管理 |
-| 在线环境 30 分钟到期 / 槽位争抢 | EnvManager 统一管理；到期重建 + epoch 通知；空闲才回收；Dispatcher 只给有 env 的在线题派人 |
+| 在线环境 30 分钟到期 / 槽位争抢 | Dispatcher 直接管理（唯一控制者）；到期重建并写 Hint 提醒；空闲才回收；优先把 solver 分给有环境的在线题 |
 | 内存不够 / 起太多 solver | Dispatcher 看实测内存决定；安全留底；Gateway 控并发；solver 可优雅停止 |
 | 图/上下文越来越大 | Fact 只写提炼结论；Hint 写局势摘要；整图读取但保持轻量 |
 | 模型接口不稳定/限流 | Gateway 重试、超时、退避；记录错误；Dispatcher 降低并发 |
 | 题目附件含恶意二进制 | solver 在独立工作目录运行；可选 Docker 隔离运行；资源限制 |
-| attempt 配额/冷却/网络问题 | setup 脚本处理冷却重试；preflight；避免反复重开 attempt |
+| attempt 配额/冷却/网络问题 | setup 流程处理冷却重试；运行前检查；避免反复重开 attempt |
 | GitHub 连接慢/DNS 异常 | 本机 `/etc/hosts` 已指向可用 GitHub IP；推送失败可重试或改用 API |
