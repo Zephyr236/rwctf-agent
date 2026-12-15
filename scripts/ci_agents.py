@@ -189,7 +189,7 @@ def call_model(
     timeout_s: float = 180.0,
     max_retries: int = 2,
 ) -> str:
-    payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 4000}
+    payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 16000}
     url = base_url.rstrip("/") + "/chat/completions"
     last_error: Exception | None = None
     for attempt in range(max_retries + 1):
@@ -206,8 +206,8 @@ def call_model(
                 content = body["choices"][0]["message"]["content"]
             except (KeyError, IndexError, TypeError) as exc:
                 raise AgentError("unexpected model response shape") from exc
-            if not isinstance(content, str):
-                raise AgentError("model response content is not text")
+            if not isinstance(content, str) or not content.strip():
+                raise AgentError("model response content is empty")
             return content
         except urllib.error.HTTPError as exc:
             last_error = exc
