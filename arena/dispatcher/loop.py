@@ -1,0 +1,225 @@
+"""Dispatcher main loop: observe state, ask the LLM, apply the allocation."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from arena.config import DispatcherConfig
+from arena.dispatcher.allocator import SolverAllocator
+from arena.dispatcher.envcontrol import OnlineEnvController
+from arena.dispatcher.llm import decide
+from arena.dispatcher.state import render_state
+from arena.gateway import ModelClient, ModelError
+from arena.graph.client import GraphClient
+from arena.graph.store import BOOTSTRAP_CREATOR, BOOTSTRAP_DESCRIPTION, GraphError
+from arena.platform.base import ChallengeMeta
+from arena.resources import ResourceProbe
+
+
+def _is_bootstrap(intent: dict[str, Any]) -> bool:
+    return intent.get("description") == BOOTSTRAP_DESCRIPTION and intent.get("creator") == BOOTSTRAP_CREATOR
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Dispatcher:
+    def __init__(
+        self,
+        *,
+        config: DispatcherConfig,
+        challenges: list[ChallengeMeta],
+        graph: GraphClient,
+        model_client: ModelClient,
+        probe: ResourceProbe,
+        allocator: SolverAllocator,
+        env_controller: OnlineEnvController,
+        run_started_at: float,
+        deadline: float,
+        runlog: Callable[[str, dict[str, Any]], None] | None = None,
+        dispatcher_json_path: Path | None = None,
+        clock: Callable[[], float] = time.time,
+        log: Callable[[str], None] = print,
+    ) -> None:
+        self.config = config
+        self.challenges = challenges
+        self.graph = graph
+        self.model_client = model_client
+        self.probe = probe
+        self.allocator = allocator
+        self.env_controller = env_controller
+        self.run_started_at = run_started_at
+        self.deadline = deadline
+        self._runlog = runlog
+        self.dispatcher_json_path = dispatcher_json_path
+        self.clock = clock
+        self.log = log
+        self.last_allocation: dict[str, Any] | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _event(self, name: str, payload: dict[str, Any]) -> None:
+        if self._runlog is not None:
+            self._runlog(name, payload)
+
+    def _graph_state(self, code: str) -> tuple[dict[str, Any], bool, str]:
+        try:
+            detail = self.graph.get_project(code)
+        except GraphError as exc:
+            return (
+                {
+                    "initial": False,
+                    "fact_count": 0,
+                    "unclaimed_intents": 0,
+                    "working_intents": 0,
+                    "hint_count": 0,
+                    "recent_facts": [],
+                },
+                False,
+                str(exc),
+            )
+        facts = detail["facts"]
+        intents = detail["intents"]
+        hints = detail["hints"]
+        fact_ids = {fact["id"] for fact in facts}
+        ordinary = [intent for intent in intents if not _is_bootstrap(intent)]
+        initial = fact_ids <= {"origin", "goal"} and not ordinary
+        unclaimed = sum(1 for i in intents if i.get("to") is None and i.get("worker") is None)
+        working = sum(1 for i in intents if i.get("to") is None and i.get("worker") is not None)
+        recent = [fact["description"][:160] for fact in facts[-2:]]
+        completed = detail["project"]["status"] == "completed"
+        return (
+            {
+                "initial": initial,
+                "fact_count": len(facts),
+                "unclaimed_intents": unclaimed,
+                "working_intents": working,
+                "hint_count": len(hints),
+                "recent_facts": recent,
+            },
+            completed,
+            "",
+        )
+
+    def build_state(self) -> tuple[str, dict[str, Any], set[str]]:
+        try:
+            resources = self.probe.snapshot().to_dict()
+        except Exception as exc:
+            resources = {"available_mb": 0.0, "total_mb": 0.0, "cpu_count": 1, "load1": 0.0, "source": f"error: {exc}"}
+        processes = self.allocator.stats()
+        counts = self.allocator.running_counts()
+        env_states = self.env_controller.state_view()
+        now = self.clock()
+        state: dict[str, Any] = {
+            "resources": resources,
+            "time": {"elapsed_s": max(0.0, now - self.run_started_at), "remaining_s": max(0.0, self.deadline - now)},
+            "solvers": {"count": len(processes), "processes": processes},
+            "max_online_envs": self.env_controller.max_online,
+            "challenges": [],
+            "last_allocation": self.last_allocation,
+        }
+        solved: set[str] = set()
+        for challenge in self.challenges:
+            graph_state, completed, error = self._graph_state(challenge.code)
+            is_solved = completed or challenge.is_completed
+            if is_solved:
+                solved.add(challenge.code)
+            entry: dict[str, Any] = {
+                "code": challenge.code,
+                "title": challenge.title,
+                "category": challenge.category,
+                "online": challenge.online,
+                "points": challenge.points,
+                "solved": is_solved,
+                "graph": graph_state,
+                "env": env_states.get(challenge.code) if challenge.online else None,
+                "solver_count": counts.get(challenge.code, 0),
+                "error": error,
+            }
+            state["challenges"].append(entry)
+        return render_state(state), state, solved
+
+    def _write_dispatcher_json(self, payload: dict[str, Any]) -> None:
+        if self.dispatcher_json_path is None:
+            return
+        path = Path(self.dispatcher_json_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def tick(self) -> dict[str, Any] | None:
+        state_text, _state, solved = self.build_state()
+        codes = [challenge.code for challenge in self.challenges]
+        online_codes = [challenge.code for challenge in self.challenges if challenge.online]
+        allocation = decide(
+            self.model_client,
+            state_text,
+            codes=codes,
+            online_codes=online_codes,
+            max_envs=self.env_controller.max_online,
+            timeout_s=self.config.model_timeout_s,
+            log=self.log,
+        )
+        previous = self.last_allocation or {"solvers": {}, "envs": [], "reason": ""}
+        if allocation is None:
+            if self.last_allocation is None:
+                self._event("dispatcher_no_decision", {"reason": "no previous allocation"})
+                return None
+            allocation = {
+                "solvers": dict(previous["solvers"]),
+                "envs": list(previous["envs"]),
+                "reason": "reuse previous allocation (invalid or failed model output)",
+            }
+        else:
+            for code in codes:
+                if code not in allocation["solvers"]:
+                    allocation["solvers"][code] = int(previous["solvers"].get(code, 0))
+        self.last_allocation = allocation
+        self.env_controller.reconcile(allocation["envs"])
+        summary = self.allocator.reconcile(allocation["solvers"], solved)
+        payload = {
+            "ts": _utc_now(),
+            "solvers": allocation["solvers"],
+            "envs": allocation["envs"],
+            "reason": allocation["reason"],
+            "applied": summary,
+        }
+        self._write_dispatcher_json(payload)
+        self._event("dispatcher_decision", payload)
+        allocation_text = ", ".join(f"{code[:8]}x{count}" for code, count in allocation["solvers"].items() if count > 0)
+        self.log(
+            f"  dispatcher: {allocation_text or 'no solvers'} | envs={len(allocation['envs'])} | "
+            f"spawned={summary['spawned']} stopped={summary['stopped']} | {allocation['reason'][:120]}"
+        )
+        return payload
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.tick()
+            except (ModelError, GraphError) as exc:
+                self.log(f"dispatcher error: {exc}")
+                self._event("dispatcher_error", {"error": str(exc)[:300]})
+            except Exception as exc:
+                self.log(f"dispatcher unexpected error: {exc}")
+                self._event("dispatcher_error", {"error": str(exc)[:300]})
+            self._stop.wait(self.config.interval_s)
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            self._thread = None

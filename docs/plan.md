@@ -47,7 +47,7 @@
 - **目标**：在环境给定的题集内尽可能多地解出题目（正式赛目标全部解出；赛前测试用于验证和迭代这套通用系统），
   且切换环境只需替换变量/适配器。
 - **硬约束**：
-  - 模型配置由环境动态注入，只接受当前环境允许列表里的模型（测试环境当前注入 `deepseek-v4.1-flash-eco`；
+  - 模型配置由环境动态注入，只接受当前环境允许列表里的模型（测试环境当前注入 `deepseek-v4.1-flash-1214`；
     允许列表随注入配置）。
   - 全程无人值守，attempt 开始后不人工干预。
   - 不作弊：不预写答案、不放与具体题目有关的提示、不硬编码解题策略；所有解法和结论由 solver
@@ -146,7 +146,7 @@
 ### 3.2 Solver（解题者，可多个进程，抢占式）
 
 **形态**：每个 solver 是一个独立进程，有自己的工作目录（`runs/<run>/work/<challenge>/lane-<k>/`），
-使用环境注入的模型（经 Model Gateway；测试环境当前为 `deepseek-v4.1-flash-eco`）和一套工具，循环执行图上的任务。
+使用环境注入的模型（经 Model Gateway；测试环境当前为 `deepseek-v4.1-flash-1214`）和一套工具，循环执行图上的任务。
 
 **确定性任务循环（规则，不看心情）**
 
@@ -298,7 +298,7 @@
   - `anti-cheat.md` — 作弊定义（预写答案、题目专属提示、硬编码解题过程、预置图数据、绕过校验、作弊式测试、隐藏混淆）；
   - `comment-policy.md` — 注释规范（只写接口用法、少而精简，禁止自我辩解、事故史、无意义注释）；
   - `mistake-ledger.md` — 重复犯错记录（由第 7 节「看报告做运行数据分析」流程维护，是 Agent 5 的输入）。
-- CI 中运行 5 个 LLM 审查 agent（全部阻断；同样使用当前允许的模型（测试环境为 `deepseek-v4.1-flash-eco`），
+- CI 中运行 5 个 LLM 审查 agent（全部阻断；同样使用当前允许的模型（测试环境为 `deepseek-v4.1-flash-1214`），
   key 由 CI Secrets 注入）：
   1. **Agent 1 业务测试审查**：对照 `business.md` 检查测试脚本是否按业务设计、有没有测试作弊；
   2. **Agent 2 规则不变量审查**：对照 `rules-invariants.md` 检查整个项目有没有违反比赛规则；
@@ -329,6 +329,8 @@
 - **文档**：术语表 `glossary.md`、计划 `plan.md`、环境档案 `environments.md`、业务 `business.md`、
   规则不变量 `rules-invariants.md`、反作弊 `anti-cheat.md`、注释规范 `comment-policy.md`、
   重复犯错记录 `mistake-ledger.md`
+- **当前脚本**（开发/测试工具）：`scripts/preflight.py`、`scripts/run_attempt.py`、`scripts/lint_rules.py`、
+  `scripts/secret_scan.py`、`scripts/mutation_test.py`、`scripts/ci_agents.py`
 
 **GitHub 管理方式**
 
@@ -337,7 +339,7 @@
 - GitHub Actions：`ci.yml`（push / PR 触发）：测试脚本、覆盖率 ≥95%、变异测试、lint 规则、密钥扫描、
   5 个 LLM 审查 agent（详细门禁见第 6 节）；现有 `smoke.yml` 保留；后续需要时可加手动触发的联网 smoke。
 - 仓库 Secrets：注入 CI 的模型配置（如 `ARENA_MODEL_API_KEY`，字段名以配置为准）供 LLM 审查 agent 使用；
-  agent 使用注入的允许模型（测试环境为 `deepseek-v4.1-flash-eco`）；Secret 不进仓库。CI 的静态/测试门禁不需要 Secret。
+  agent 使用注入的允许模型（测试环境为 `deepseek-v4.1-flash-1214`）；Secret 不进仓库。CI 的静态/测试门禁不需要 Secret。
 - 仓库只放源码、文档、测试和 CI；凭据和运行产物（runs/、数据库、日志）不进仓库（由 `.gitignore` 忽略），
   凭据来源由环境注入或放仓库外，attempt 临时凭据放仓库外。
 
@@ -373,8 +375,8 @@
 1. **测试脚本**：单元测试 + 集成/端到端测试（mock 平台 + mock 模型，全部离线）全部通过。
 2. **覆盖率门槛**：核心模块（图存储/协议、调度决策/分配、solver 任务循环/工具）行覆盖率 **≥ 95%**，
    不达标失败。
-3. **变异测试**：对核心模块运行变异测试（如 mutmut）；变异分数低于门槛（初定 ≥ 80%，可调高）判失败；
-   等价变异需显式豁免并记录原因。
+3. **变异测试**：对核心模块运行变异测试（当前实现：`scripts/mutation_test.py`，AST 变异：比较运算符、布尔运算、
+   `not`、布尔常量；`--limit-per-module 12`）；变异分数低于门槛（≥ 80%）判失败；等价变异需显式豁免并记录原因。
 4. **lint 规则**：四类 lint（见 6.2）全部通过；每条自定义规则都要有正/反例测试。
 5. **密钥扫描**：仓库中不得出现真实凭据（模型 key、平台 token、solver token `st_...`、GitHub PAT、私钥等）
    或被忽略的 secrets 文件；扫描脚本本身带正/反例单测；测试夹具只允许明显假值。
@@ -390,7 +392,7 @@
 | Agent 4 注释审查 | `docs/comment-policy.md` | 自我辩解的补丁注释、事故史注释、大量无意义注释；注释是否只写接口用法、少而精简 |
 | Agent 5 Lint 补齐 | `docs/mistake-ledger.md` | 每条重复犯错是否已有对应 lint 规则 + 测试；缺失时给出应补的规则并阻断 |
 
-- 5 个 agent 使用注入的允许模型（测试环境为 `deepseek-v4.1-flash-eco`）；CI 通过仓库 Secrets 注入模型配置
+- 5 个 agent 使用注入的允许模型（测试环境为 `deepseek-v4.1-flash-1214`）；CI 通过仓库 Secrets 注入模型配置
   （如 `ARENA_MODEL_API_KEY`，字段名以配置为准），不进仓库。
 - 每个 agent 输出严格 JSON：`{"pass": bool, "violations": [{"file", "line", "rule", "evidence", "suggestion"}]}`；
   只要 `pass=false` 或存在 high/medium 违规即阻断 CI。
@@ -407,7 +409,7 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
    配正/反例测试；Agent 5 检查覆盖，缺失即阻断。
 3. **限制检测**：
    - 模型策略：模型由环境注入；核心代码禁止写死模型名/端点与 provider；只允许当前允许列表
-     （测试环境为 `deepseek-v4.1-flash-eco`）；禁止 fallback/未允许模型；注入配置非法时拒绝启动
+     （测试环境为 `deepseek-v4.1-flash-1214`）；禁止 fallback/未允许模型；注入配置非法时拒绝启动
      （启动校验 + 单测）。
    - 环境无关：核心代码禁止硬编码 API 端点、凭据路径、平台限制数值（题数/并发上限/时长）、
      资源测量方式、网络形态；环境相关值必须来自注入配置/适配器（与 INV-13 配合）。
@@ -464,7 +466,7 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
   冷却/409/429 退避重试；满员时等待或按决定关闭空闲环境。
 
 **E. 模型网关（单元/集成测试）**
-- 模型允许列表：允许列表外的模型名被拒绝（测试环境允许列表为 `deepseek-v4.1-flash-eco`）。
+- 模型允许列表：允许列表外的模型名被拒绝（测试环境允许列表为 `deepseek-v4.1-flash-1214`）。
 - 转发、并发上限（超出排队）、超时、429/5xx 重试与退避、用量与错误记录。
 - solver 拿不到真实 key（环境检查）。
 
@@ -484,7 +486,7 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
 - 双题 mini run（一个在线一个离线）全流程跑通并写报告。
 
 **H. 运行前检查（脚本测试）**
-- 模型不在当前允许列表（测试环境为 `deepseek-v4.1-flash-eco`）→ 拒绝运行。
+- 模型不在当前允许列表（测试环境为 `deepseek-v4.1-flash-1214`）→ 拒绝运行。
 - 凭据缺失/不可读 → 明确报错且不打印 token。
 - 端点不可达、内存不足 → 阻止启动并说明原因。
 

@@ -1,0 +1,279 @@
+"""Local OpenAI-compatible Model Gateway with model policy, concurrency and retries."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from arena.config import ModelConfig
+
+RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504}
+
+
+class ModelError(Exception):
+    def __init__(self, message: str, status: int = 0) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+class GatewayStats:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._data: dict[str, Any] = {
+            "requests": 0,
+            "completed": 0,
+            "errors": 0,
+            "retries": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "by_model": {},
+        }
+
+    def _inc(self, key: str, amount: int = 1) -> None:
+        with self._lock:
+            self._data[key] = int(self._data[key]) + amount
+
+    def record_request(self, model: str) -> None:
+        with self._lock:
+            self._data["requests"] = int(self._data["requests"]) + 1
+            by_model = self._data["by_model"]
+            by_model[model] = int(by_model.get(model, 0)) + 1
+
+    def record_error(self) -> None:
+        self._inc("errors")
+
+    def record_retry(self) -> None:
+        self._inc("retries")
+
+    def record_completed(self) -> None:
+        self._inc("completed")
+
+    def record_usage(self, usage: dict[str, Any]) -> None:
+        with self._lock:
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                try:
+                    self._data[key] = int(self._data[key]) + int(usage.get(key, 0) or 0)
+                except (TypeError, ValueError):
+                    continue
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            data = json.loads(json.dumps(self._data))
+        return data
+
+
+class _GatewayServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address: tuple[str, int], gateway: ModelGateway) -> None:
+        self.gateway = gateway
+        super().__init__(address, _GatewayHandler)
+
+
+class _GatewayHandler(BaseHTTPRequestHandler):
+    server: _GatewayServer
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    def _send(self, status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        gateway = self.server.gateway
+        if self.path.rstrip("/").endswith("/models"):
+            models = [{"id": name, "object": "model"} for name in gateway.config.allowed_models]
+            self._send(200, {"object": "list", "data": models})
+            return
+        if self.path.rstrip("/").endswith("/health"):
+            self._send(200, {"status": "ok", "stats": gateway.stats.snapshot()})
+            return
+        self._send(404, {"error": {"message": "unknown endpoint", "type": "not_found"}})
+
+    def do_POST(self) -> None:
+        gateway = self.server.gateway
+        if not self.path.rstrip("/").endswith("/chat/completions"):
+            self._send(404, {"error": {"message": "unknown endpoint", "type": "not_found"}})
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send(400, {"error": {"message": "invalid JSON body", "type": "invalid_request_error"}})
+            return
+        if not isinstance(payload, dict):
+            self._send(400, {"error": {"message": "body must be an object", "type": "invalid_request_error"}})
+            return
+        status, body = gateway.handle_chat(payload)
+        self._send(status, body)
+
+
+class ModelGateway:
+    def __init__(self, config: ModelConfig, *, host: str = "127.0.0.1", port: int = 0, sleep: Any = time.sleep) -> None:
+        self.config = config
+        self.host = host
+        self._port = port
+        self._sleep = sleep
+        self.stats = GatewayStats()
+        self._semaphore = threading.BoundedSemaphore(config.max_concurrency)
+        self._server: _GatewayServer | None = None
+        self._thread: threading.Thread | None = None
+        self._closed = False
+
+    @property
+    def port(self) -> int:
+        if self._server is None:
+            raise RuntimeError("gateway not started")
+        return int(self._server.server_address[1])
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}/v1"
+
+    def start(self) -> str:
+        if self._server is None:
+            self._server = _GatewayServer((self.host, self._port), self)
+            self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+            self._thread.start()
+        return self.base_url
+
+    def stop(self) -> None:
+        self._closed = True
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            self._thread = None
+
+    def _validate(self, payload: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+        model = payload.get("model")
+        if not isinstance(model, str) or model not in self.config.allowed_models:
+            return None, {"error": {"message": "model is not allowed", "type": "invalid_request_error"}}
+        if not isinstance(payload.get("messages"), list):
+            return None, {"error": {"message": "messages must be a list", "type": "invalid_request_error"}}
+        return model, None
+
+    def _post_upstream(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        url = self.config.base_url.rstrip("/") + "/chat/completions"
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self.config.api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.config.timeout_s) as response:
+                raw = response.read()
+                try:
+                    body = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    return 502, {"error": {"message": "invalid JSON from upstream", "type": "upstream_error"}}
+                if not isinstance(body, dict):
+                    return 502, {"error": {"message": "invalid upstream response", "type": "upstream_error"}}
+                return 200, body
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                body = {"error": {"message": raw.decode("utf-8", errors="replace")[:300], "type": "upstream_error"}}
+            if not isinstance(body, dict):
+                body = {"error": {"message": str(body)[:300], "type": "upstream_error"}}
+            return exc.code, body
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return 502, {"error": {"message": f"upstream request failed: {exc}", "type": "upstream_error"}}
+
+    def handle_chat(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        model, error = self._validate(payload)
+        if error is not None:
+            self.stats.record_error()
+            return 400, error
+        assert model is not None
+        self.stats.record_request(model)
+        with self._semaphore:
+            attempt = 0
+            while True:
+                status, body = self._post_upstream(payload)
+                retryable = status in RETRYABLE_STATUS
+                if retryable and attempt < self.config.max_retries and not self._closed:
+                    self.stats.record_retry()
+                    self._sleep(self.config.retry_backoff_s * (2**attempt))
+                    attempt += 1
+                    continue
+                if status == 200:
+                    self.stats.record_completed()
+                    usage = body.get("usage")
+                    if isinstance(usage, dict):
+                        self.stats.record_usage(usage)
+                else:
+                    self.stats.record_error()
+                return status, body
+
+
+class ModelClient:
+    def __init__(self, base_url: str, model: str, *, timeout_s: float = 600.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.timeout_s = timeout_s
+
+    def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Any = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"model": self.model, "messages": messages}
+        if tools:
+            payload["tools"] = tools
+        if tool_choice is not None:
+            payload["tool_choice"] = tool_choice
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if temperature is not None:
+            payload["temperature"] = temperature
+        request = urllib.request.Request(
+            self.base_url + "/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout_s or self.timeout_s) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = json.loads(exc.read().decode("utf-8"))
+                message = str(detail.get("error", detail))[:300]
+            except (ValueError, UnicodeDecodeError):
+                message = f"model gateway HTTP {exc.code}"
+            raise ModelError(message, status=exc.code) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise ModelError(f"model gateway unreachable: {exc}") from exc
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ModelError("invalid JSON from model gateway") from exc
+        if not isinstance(body, dict):
+            raise ModelError("invalid response from model gateway")
+        return body

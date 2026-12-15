@@ -28,9 +28,9 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
 | `solver_token` / `token_source` | solver token 或其来源（环境变量/文件路径） | 环境变量或仓库外文件 |
 | `platform_adapter` | 适配器类型/能力（或自动探测） | interactive / hosted |
 | `access_mode` | 目标网络访问方式（直连、代理环境变量等） | 代理（由 attempt access 生成） |
-| `model_name` / `model_base_url` | 模型配置 | `deepseek-v4.1-flash-eco` + 对应端点 |
+| `model_name` / `model_base_url` | 模型配置 | `deepseek-v4.1-flash-1214` + 对应端点 |
 | `model_api_key` / 来源 | 模型 key 或其来源 | 环境变量或仓库外文件 |
-| `allowed_models` | 当前环境允许的模型列表（策略校验用） | `["deepseek-v4.1-flash-eco"]` |
+| `allowed_models` | 当前环境允许的模型列表（策略校验用） | `["deepseek-v4.1-flash-1214"]` |
 | `limits` | 在线环境并发上限、环境时长、attempt 时长、配额等（优先读平台元数据，配置兜底） | 见环境档案 |
 | `resource_probe` | 资源测量方式：`host` 或 `cgroup` | `host`（容器里为 `cgroup`） |
 | `runs_dir` 等 | 运行产物目录、看板端口等 | 本地路径（可配置） |
@@ -87,7 +87,7 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
   由启动脚本读取后注入进程环境。
 - **平台接入**：participant API 创建 attempt；access 接口给出网络接入（例如 SOCKS5 代理）；
   adapter 把这些转换成 `access_mode` 与 solver API 配置。
-- **模型**：注入 `deepseek-v4.1-flash-eco` 及对应端点；允许列表为它。
+- **模型**：注入 `deepseek-v4.1-flash-1214` 及对应端点；允许列表为它。
 - **限制（平台元数据当前值）**：题目约 10 道、在线环境并发 3 个、单题环境约 30 分钟、attempt 约 5 小时、可重复发起。
 - **资源**：本机可用内存/CPU（或可选容器限额）。
 
@@ -115,3 +115,29 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
 - CI 用 mock 平台/mock 模型覆盖两套环境档案：`local-interactive` 与 `hosted`
   （hosted 档案不依赖 browser-use / access 文件 / participant API，自动从注入环境启动）；
   ResourceProbe 的 host/cgroup 两种模式都有测试。
+
+## 7. 当前实现的环境变量名
+
+当前代码（`arena/config.py`、`arena/solver/runtime_config.py`）读取的环境变量如下（全部由环境注入）：
+
+| 变量 | 必填 | 含义 |
+|---|---|---|
+| `ARENA_RUN_MODE` | 否（默认 `local-interactive`） | 运行形态：`local-interactive` / `hosted` |
+| `ARENA_SOLVER_API_BASE` | 是 | solver API base URL |
+| `ARENA_SOLVER_TOKEN` / `ARENA_SOLVER_TOKEN_FILE` | 是（二选一） | solver token 或包含 token 的文件路径 |
+| `ARENA_MODEL_NAME` | 是 | 模型名（必须在允许列表内） |
+| `ARENA_MODEL_BASE_URL` | 是 | 模型 API base URL（如 `https://amr-link.open-design.ai/v1`） |
+| `ARENA_MODEL_API_KEY` / `ARENA_MODEL_API_KEY_FILE` | 是（二选一） | 模型 key 或包含 key 的文件路径 |
+| `ARENA_ALLOWED_MODELS` | 否（默认仅当前模型名） | 允许列表（逗号分隔） |
+| `ARENA_MAX_ONLINE_ENVS` | 是 | 在线环境并发上限 |
+| `ARENA_ENV_DURATION_S` | 是 | 单题环境时长上限（秒） |
+| `ARENA_ATTEMPT_DURATION_S` | 是 | attempt 时长上限（秒） |
+| `ARENA_RESOURCE_PROBE` | 否（默认 `host`） | `host` / `cgroup` |
+| `ARENA_RUNS_DIR` | 否（默认 `runs`） | 运行产物目录 |
+| `ARENA_MODEL_TIMEOUT_S`、`ARENA_BOOTSTRAP_TIMEOUT_S`、`ARENA_EXPLORE_TIMEOUT_S`、`ARENA_REASON_TIMEOUT_S`、`ARENA_WRAP_TIMEOUT_S`、`ARENA_HEARTBEAT_INTERVAL_S`、`ARENA_MAX_TURNS`、`ARENA_BASH_AUTO_BG_S`、`ARENA_BASH_MAX_TIMEOUT_S`、`ARENA_IDLE_BACKOFF_S`、`ARENA_JOBS_LIMIT` | 否 | 运行时行为参数（有默认值） |
+| `ARENA_DISPATCH_INTERVAL_S`、`ARENA_DISPATCH_MODEL_TIMEOUT_S`、`ARENA_MEMORY_RESERVE_MB`、`ARENA_PER_SOLVER_MB`、`ARENA_ENV_RETRY_S`、`ARENA_CLOSE_GRACE_S` | 否 | Dispatcher 参数（有默认值） |
+
+运行期由 runner 额外向 solver 子进程注入：`ARENA_GRAPH_URL`、`ARENA_GATEWAY_URL`、`ARENA_ATTEMPT_DEADLINE`
+以及上面的超时/行为参数；模型 key 不会传给 solver 子进程。鉴权网络接入（如代理环境变量）由环境继承注入。
+
+换环境示例：只需设置/覆盖上述变量并（必要时）选择适配器；不需要修改核心代码。

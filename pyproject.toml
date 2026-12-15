@@ -1,0 +1,28 @@
+[project]
+name = "rwctf-agent"
+version = "0.1.0"
+description = "Autonomous agent for the Real World CTF Agent Challenge"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["arena"]
+branch = false
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 95
+skip_covered = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "RUF"]
+ignore = ["RUF001"]

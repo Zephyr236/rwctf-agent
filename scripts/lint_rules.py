@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Custom lint rules: environment literals, secret logging, size limits, test hygiene."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+SKIP_DIRS = {".git", ".venv", "__pycache__", "runs", "dist", "node_modules", ".pytest_cache"}
+FILE_LINE_LIMIT = 800
+FUNCTION_LINE_LIMIT = 150
+PARAMETER_LIMIT = 14
+NESTING_LIMIT = 7
+
+ENV_LITERAL_PATTERNS = [
+    ("url_literal", re.compile(r"https?://[A-Za-z0-9]")),
+    ("provider_literal", re.compile(r"\b(deepseek|anthropic|zhipu|baizhi|qwen)\b|claude-|gpt-", re.IGNORECASE)),
+    ("platform_literal", re.compile(r"cyber-arena|browser-use|amr-link|open-design", re.IGNORECASE)),
+    ("root_path_literal", re.compile(r"['\"]/root/")),
+]
+SECRET_LOG_PATTERN = re.compile(
+    r"(?:print|log|logger\.[a-z]+|logging\.[a-z]+)\s*\([^)]*\b(api_key|password|solver_token|private_key)\b"
+)
+FLAG_LITERAL_PATTERN = re.compile(r"flag\{")
+TEST_FORBIDDEN_PATTERNS = [
+    ("test_skip", re.compile(r"pytest\.mark\.(?:skip|skipif|xfail)|pytest\.skip\(")),
+    ("test_network", re.compile(r"https?://(?!127\.0\.0\.1|localhost)")),
+]
+
+
+def _violation(path: str, line: int, rule: str, message: str) -> dict[str, Any]:
+    return {"path": path, "line": line, "rule": rule, "message": message}
+
+
+def _iter_functions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
+def _param_count(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    args = node.args
+    names = [arg.arg for arg in ([*args.posonlyargs, *args.args, *args.kwonlyargs])]
+    names = [name for name in names if name not in ("self", "cls")]
+    if args.vararg:
+        names.append(args.vararg.arg)
+    if args.kwarg:
+        names.append(args.kwarg.arg)
+    return len(names)
+
+
+def _nesting_depth(node: ast.AST, depth: int = 0) -> int:
+    control = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith, ast.Match)
+    max_depth = depth
+    for child in ast.iter_child_nodes(node):
+        next_depth = depth + 1 if isinstance(child, control) else depth
+        max_depth = max(max_depth, _nesting_depth(child, next_depth))
+    return max_depth
+
+
+def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    lines = text.splitlines()
+    is_core = relpath.startswith("arena/") or relpath.startswith("scripts/")
+    is_tests = relpath.startswith("tests/")
+    if relpath.startswith("arena/"):
+        for index, line in enumerate(lines, start=1):
+            if "# lint-allow" in line:
+                continue
+            for name, pattern in ENV_LITERAL_PATTERNS:
+                if pattern.search(line):
+                    violations.append(
+                        _violation(relpath, index, f"L001-{name}", "environment-specific literal in core")
+                    )
+            if FLAG_LITERAL_PATTERN.search(line):
+                violations.append(_violation(relpath, index, "L002-flag-literal", "flag-like literal in core code"))
+    if is_core:
+        for index, line in enumerate(lines, start=1):
+            if "# lint-allow" in line:
+                continue
+            if SECRET_LOG_PATTERN.search(line):
+                violations.append(_violation(relpath, index, "L003-secret-log", "possible secret printed or logged"))
+    if is_tests:
+        for index, line in enumerate(lines, start=1):
+            if "# lint-allow" in line:
+                continue
+            for name, pattern in TEST_FORBIDDEN_PATTERNS:
+                if pattern.search(line):
+                    violations.append(_violation(relpath, index, f"L004-{name}", "forbidden pattern in tests"))
+    if len(lines) > FILE_LINE_LIMIT:
+        violations.append(
+            _violation(relpath, 1, "L005-file-length", f"file has {len(lines)} lines > {FILE_LINE_LIMIT}")
+        )
+    if relpath.endswith(".py"):
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as exc:
+            violations.append(_violation(relpath, exc.lineno or 1, "L006-syntax", f"syntax error: {exc.msg}"))
+            return violations
+        for function in _iter_functions(tree):
+            end = function.end_lineno or function.lineno
+            length = end - function.lineno + 1
+            if length > FUNCTION_LINE_LIMIT:
+                violations.append(
+                    _violation(
+                        relpath,
+                        function.lineno,
+                        "L007-function-length",
+                        f"function {function.name} has {length} lines > {FUNCTION_LINE_LIMIT}",
+                    )
+                )
+            params = _param_count(function)
+            if params > PARAMETER_LIMIT:
+                violations.append(
+                    _violation(
+                        relpath,
+                        function.lineno,
+                        "L008-parameter-count",
+                        f"function {function.name} has {params} parameters > {PARAMETER_LIMIT}",
+                    )
+                )
+            depth = _nesting_depth(function)
+            if depth > NESTING_LIMIT:
+                violations.append(
+                    _violation(
+                        relpath,
+                        function.lineno,
+                        "L009-nesting",
+                        f"function {function.name} nesting depth {depth} > {NESTING_LIMIT}",
+                    )
+                )
+    return violations
+
+
+def iter_source_files(root: Path) -> list[Path]:
+    files: list[Path] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix not in (".py", ".md", ".toml", ".yaml", ".yml"):
+            continue
+        if any(part in SKIP_DIRS for part in path.parts):
+            continue
+        relpath = str(path.relative_to(root))
+        if relpath.startswith(("arena/", "scripts/", "tests/")):
+            files.append(path)
+    return files
+
+
+def lint_repo(root: Path) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    for path in iter_source_files(root):
+        relpath = str(path.relative_to(root))
+        violations.extend(lint_source(relpath, path.read_text(encoding="utf-8", errors="replace")))
+    return violations
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run custom lint rules")
+    parser.add_argument("root", nargs="?", default=str(ROOT))
+    args = parser.parse_args(argv)
+    violations = lint_repo(Path(args.root))
+    for item in violations:
+        print(f"{item['path']}:{item['line']}: {item['rule']}: {item['message']}")
+    if violations:
+        print(f"custom lint failed: {len(violations)} violation(s)", file=sys.stderr)
+        return 1
+    print("custom lint passed")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

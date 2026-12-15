@@ -1,0 +1,328 @@
+"""Run one attempt: start services, dispatcher and solvers, then report."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from arena.config import EnvConfig
+from arena.dispatcher.allocator import SolverAllocator
+from arena.dispatcher.envcontrol import OnlineEnvController
+from arena.dispatcher.loop import Dispatcher
+from arena.gateway import ModelClient, ModelGateway
+from arena.graph.client import GraphClient
+from arena.graph.server import GraphServer
+from arena.graph.store import GraphError, GraphStore
+from arena.platform.arena import ArenaPlatformClient
+from arena.platform.base import ChallengeMeta, PlatformClient, PlatformError
+from arena.resources import make_probe
+
+LOCAL_HOSTS = "127.0.0.1,localhost"
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _safe_relpath(path: str) -> Path:
+    parts = [part for part in Path(path).parts if part not in ("/", "", ".", "..")]
+    if not parts:
+        return Path("unnamed")
+    return Path(*parts)
+
+
+def build_challenge_brief(challenge: ChallengeMeta, files: list[tuple[str, int]]) -> str:
+    lines = [
+        f"# {challenge.title}",
+        f"- code: {challenge.code}",
+        f"- category: {challenge.category or '-'}",
+        f"- tags: {', '.join(challenge.tags) or '-'}",
+        f"- type: {'online' if challenge.online else 'offline'}",
+        f"- points: {challenge.points}",
+        f"- flag_count: {challenge.flag_count}",
+    ]
+    if challenge.container_addr:
+        lines.append(f"- target_addr: {', '.join(challenge.container_addr)}")
+    lines.extend(["", "## Description", challenge.description or "(no description)"])
+    if files:
+        lines.extend(["", "## Attachments"])
+        for rel, size in files:
+            lines.append(f"- files/{rel} ({size} bytes)")
+    return "\n".join(lines) + "\n"
+
+
+def build_goal(challenge: ChallengeMeta) -> str:
+    if challenge.flag_count > 0:
+        return f"提交正确 flag 并通过平台校验，使本题完成（需要正确 flag 数: {challenge.flag_count}）"
+    return "提交正确 flag 并通过平台校验，使本题完成"
+
+
+def _merge_no_proxy(env: dict[str, str]) -> dict[str, str]:
+    current = env.get("NO_PROXY") or env.get("no_proxy") or ""
+    parts = [part.strip() for part in current.split(",") if part.strip()]
+    for host in LOCAL_HOSTS.split(","):
+        if host not in parts:
+            parts.append(host)
+    merged = ",".join(parts)
+    env["NO_PROXY"] = merged
+    env["no_proxy"] = merged
+    return env
+
+
+def _solver_env(config: EnvConfig, *, graph_url: str, gateway_url: str, deadline: float) -> dict[str, str]:
+    env = dict(os.environ)
+    env.update(
+        {
+            "ARENA_GRAPH_URL": graph_url,
+            "ARENA_GATEWAY_URL": gateway_url,
+            "ARENA_MODEL_NAME": config.model.name,
+            "ARENA_SOLVER_API_BASE": config.solver_api_base,
+            "ARENA_SOLVER_TOKEN": config.solver_token,
+            "ARENA_ATTEMPT_DEADLINE": repr(deadline),
+            "ARENA_BOOTSTRAP_TIMEOUT_S": str(config.solver.bootstrap_timeout_s),
+            "ARENA_EXPLORE_TIMEOUT_S": str(config.solver.explore_timeout_s),
+            "ARENA_REASON_TIMEOUT_S": str(config.solver.reason_timeout_s),
+            "ARENA_WRAP_TIMEOUT_S": str(config.solver.wrap_timeout_s),
+            "ARENA_HEARTBEAT_INTERVAL_S": str(config.solver.heartbeat_interval_s),
+            "ARENA_MAX_TURNS": str(config.solver.max_turns),
+            "ARENA_BASH_AUTO_BG_S": str(config.solver.bash_auto_bg_s),
+            "ARENA_BASH_MAX_TIMEOUT_S": str(config.solver.bash_max_timeout_s),
+            "ARENA_IDLE_BACKOFF_S": str(config.solver.idle_backoff_s),
+            "ARENA_JOBS_LIMIT": str(config.solver.jobs_limit),
+            "ARENA_MODEL_TIMEOUT_S": str(config.model.timeout_s),
+        }
+    )
+    _merge_no_proxy(env)
+    return env
+
+
+def _stage_challenges(
+    platform_client: PlatformClient,
+    graph_client: GraphClient,
+    staging: Path,
+    challenges: list[ChallengeMeta],
+    runlog: Callable[[str, dict[str, Any] | None], None],
+) -> None:
+    for challenge in challenges:
+        staging_dir = staging / challenge.code
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        downloaded: list[tuple[str, int]] = []
+        try:
+            entries = platform_client.list_files(challenge.code)
+        except PlatformError as exc:
+            entries = []
+            runlog("files_error", {"code": challenge.code, "error": str(exc)[:200]})
+        for entry in entries:
+            try:
+                data = platform_client.download_file(challenge.code, entry)
+            except PlatformError as exc:
+                runlog("download_error", {"code": challenge.code, "path": entry.path, "error": str(exc)[:200]})
+                continue
+            rel = _safe_relpath(entry.path)
+            dest = staging_dir / "files" / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            downloaded.append((str(rel), len(data)))
+        brief = build_challenge_brief(challenge, downloaded)
+        (staging_dir / "challenge.md").write_text(brief, encoding="utf-8")
+        graph_client.create_project(
+            challenge.code, challenge.title or challenge.code, origin=brief, goal=build_goal(challenge)
+        )
+
+
+def _wait_for_completion(
+    graph_client: GraphClient,
+    challenges: list[ChallengeMeta],
+    stop_event: threading.Event,
+    deadline: float,
+    poll_interval_s: float,
+    clock: Callable[[], float],
+) -> str:
+    while True:
+        if stop_event.is_set():
+            return "stopped"
+        if clock() >= deadline:
+            return "deadline"
+        all_done = True
+        for challenge in challenges:
+            try:
+                detail = graph_client.get_project(challenge.code)
+            except GraphError:
+                all_done = False
+                break
+            if detail["project"]["status"] != "completed":
+                all_done = False
+                break
+        if all_done:
+            return "completed"
+        stop_event.wait(min(poll_interval_s, max(0.01, deadline - clock())))
+
+
+def _collect_results(graph_client: GraphClient, challenges: list[ChallengeMeta]) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for challenge in challenges:
+        try:
+            detail = graph_client.get_project(challenge.code)
+            graph_status = detail["project"]["status"]
+            fact_count = len(detail["facts"])
+            intent_count = len(detail["intents"])
+        except GraphError:
+            graph_status, fact_count, intent_count = "unknown", 0, 0
+        results.append(
+            {
+                "code": challenge.code,
+                "title": challenge.title,
+                "online": challenge.online,
+                "points": challenge.points,
+                "status": graph_status,
+                "facts": fact_count,
+                "intents": intent_count,
+            }
+        )
+    return results
+
+
+def run_attempt(
+    config: EnvConfig,
+    *,
+    minutes: float | None = None,
+    run_id: str | None = None,
+    platform: PlatformClient | None = None,
+    log: Callable[[str], None] = print,
+    clock: Callable[[], float] = time.time,
+    stop_event: threading.Event | None = None,
+    poll_interval_s: float = 0.2,
+) -> dict[str, Any]:
+    config.validate()
+    stop_event = stop_event or threading.Event()
+    started = clock()
+    duration = config.limits.attempt_duration_s
+    if minutes is not None:
+        duration = max(1.0, min(duration, float(minutes) * 60.0))
+    deadline = started + duration
+    run_id = run_id or time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    run_dir = Path(config.runs_dir) / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    runlog_path = run_dir / "runlog.jsonl"
+    log_lock = threading.Lock()
+
+    def runlog(kind: str, payload: dict[str, Any] | None = None) -> None:
+        record = {"ts": _utc_now(), "kind": kind}
+        if payload:
+            record.update(payload)
+        with log_lock, open(runlog_path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    store = GraphStore(run_dir / "graph.db")
+    graph_server = GraphServer(store)
+    gateway: ModelGateway | None = None
+    dispatcher: Dispatcher | None = None
+    allocator: SolverAllocator | None = None
+    env_controller: OnlineEnvController | None = None
+    status = "error"
+    try:
+        graph_url = graph_server.start()
+        graph_client = GraphClient(graph_url)
+        gateway = ModelGateway(config.model)
+        gateway_url = gateway.start()
+        model_client = ModelClient(gateway_url, config.model.name, timeout_s=config.model.timeout_s)
+        platform_client = platform or ArenaPlatformClient(config.solver_api_base, config.solver_token)
+        challenges = platform_client.list_challenges()
+        if not challenges:
+            raise RuntimeError("no challenges returned by the platform")
+        runlog("run_started", {"run_id": run_id, "challenges": len(challenges), "deadline": deadline})
+
+        staging = run_dir / "staging"
+        _stage_challenges(platform_client, graph_client, staging, challenges, runlog)
+
+        def prepare_workdir(code: str, workdir: Path) -> None:
+            workdir.mkdir(parents=True, exist_ok=True)
+            source = staging / code
+            if source.exists():
+                shutil.copytree(source, workdir, dirs_exist_ok=True)
+
+        probe = make_probe(config.resource_probe)
+        solver_env = _solver_env(config, graph_url=graph_url, gateway_url=gateway_url, deadline=deadline)
+        allocator = SolverAllocator(
+            solver_env=solver_env,
+            python_executable=sys.executable,
+            repo_root=Path(__file__).resolve().parent.parent,
+            work_root=run_dir / "work",
+            probe=probe,
+            config=config.dispatcher,
+            challenge_order=[challenge.code for challenge in challenges],
+            prepare_workdir=prepare_workdir,
+            clock=clock,
+            on_event=runlog,
+        )
+        env_controller = OnlineEnvController(
+            platform_client,
+            max_online=config.limits.max_online_envs,
+            env_duration_s=config.limits.env_duration_s,
+            retry_s=config.dispatcher.env_retry_s,
+            clock=clock,
+            on_event=runlog,
+        )
+        dispatcher = Dispatcher(
+            config=config.dispatcher,
+            challenges=challenges,
+            graph=graph_client,
+            model_client=model_client,
+            probe=probe,
+            allocator=allocator,
+            env_controller=env_controller,
+            run_started_at=started,
+            deadline=deadline,
+            runlog=runlog,
+            dispatcher_json_path=run_dir / "dispatcher.json",
+            clock=clock,
+            log=log,
+        )
+        dispatcher.start()
+
+        status = _wait_for_completion(graph_client, challenges, stop_event, deadline, poll_interval_s, clock)
+
+        last_allocation = dispatcher.last_allocation
+        dispatcher.stop()
+        dispatcher = None
+        allocator.stop_all()
+        env_controller.close_all()
+        finished = clock()
+        challenge_results = _collect_results(graph_client, challenges)
+        solved = sum(1 for item in challenge_results if item["status"] == "completed")
+        report: dict[str, Any] = {
+            "run_id": run_id,
+            "status": status,
+            "started_at": started,
+            "finished_at": finished,
+            "elapsed_s": finished - started,
+            "attempt_deadline": deadline,
+            "total": len(challenges),
+            "solved": solved,
+            "challenges": challenge_results,
+            "gateway": gateway.stats.snapshot(),
+            "last_allocation": last_allocation,
+        }
+        (run_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        runlog("run_finished", {"status": status, "solved": solved, "total": len(challenges)})
+        log(f"run finished: status={status} solved={solved}/{len(challenges)} dir={run_dir}")
+        return report
+    finally:
+        if dispatcher is not None:
+            dispatcher.stop()
+        if allocator is not None:
+            allocator.stop_all()
+        if env_controller is not None:
+            env_controller.close_all()
+        if gateway is not None:
+            gateway.stop()
+        graph_server.stop()
+        store.close()

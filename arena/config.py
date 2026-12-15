@@ -1,0 +1,274 @@
+"""Environment configuration loaded from injected environment variables."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+RUN_MODES = ("local-interactive", "hosted")
+PROBE_MODES = ("host", "cgroup")
+
+
+class ConfigError(ValueError):
+    """Raised when the injected configuration is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    name: str
+    base_url: str
+    api_key: str = field(repr=False)
+    allowed_models: tuple[str, ...] = ()
+    timeout_s: float = 600.0
+    max_concurrency: int = 8
+    max_retries: int = 3
+    retry_backoff_s: float = 1.0
+
+    def validate(self) -> None:
+        if not self.name.strip():
+            raise ConfigError("model name is empty")
+        if not self.base_url.strip():
+            raise ConfigError("model base url is empty")
+        if not self.api_key:
+            raise ConfigError("model api key is missing")
+        if not self.allowed_models:
+            raise ConfigError("allowed models list is empty")
+        if self.name not in self.allowed_models:
+            raise ConfigError(f"model {self.name!r} is not in the allowed models list")
+        if self.timeout_s <= 0:
+            raise ConfigError("model timeout must be positive")
+        if self.max_concurrency < 1:
+            raise ConfigError("model max concurrency must be at least 1")
+        if self.max_retries < 0:
+            raise ConfigError("model max retries must not be negative")
+
+    def public_view(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "base_url": self.base_url,
+            "allowed_models": list(self.allowed_models),
+            "timeout_s": self.timeout_s,
+            "max_concurrency": self.max_concurrency,
+            "max_retries": self.max_retries,
+        }
+
+
+@dataclass(frozen=True)
+class Limits:
+    max_online_envs: int
+    env_duration_s: float
+    attempt_duration_s: float
+
+    def validate(self) -> None:
+        if self.max_online_envs < 0:
+            raise ConfigError("max online envs must not be negative")
+        if self.env_duration_s <= 0:
+            raise ConfigError("env duration must be positive")
+        if self.attempt_duration_s <= 0:
+            raise ConfigError("attempt duration must be positive")
+
+
+@dataclass(frozen=True)
+class SolverConfig:
+    bootstrap_timeout_s: float = 900.0
+    explore_timeout_s: float = 900.0
+    reason_timeout_s: float = 180.0
+    wrap_timeout_s: float = 180.0
+    heartbeat_interval_s: float = 15.0
+    max_turns: int = 200
+    bash_auto_bg_s: float = 45.0
+    bash_max_timeout_s: float = 120.0
+    idle_backoff_s: float = 2.0
+    jobs_limit: int = 4
+
+    def validate(self) -> None:
+        for name in (
+            "bootstrap_timeout_s",
+            "explore_timeout_s",
+            "reason_timeout_s",
+            "wrap_timeout_s",
+            "heartbeat_interval_s",
+            "bash_auto_bg_s",
+            "bash_max_timeout_s",
+            "idle_backoff_s",
+        ):
+            if getattr(self, name) <= 0:
+                raise ConfigError(f"{name} must be positive")
+        if self.max_turns < 1:
+            raise ConfigError("max_turns must be at least 1")
+        if self.jobs_limit < 1:
+            raise ConfigError("jobs_limit must be at least 1")
+
+
+@dataclass(frozen=True)
+class DispatcherConfig:
+    interval_s: float = 75.0
+    model_timeout_s: float = 180.0
+    memory_reserve_mb: float = 2048.0
+    per_solver_mb: float = 256.0
+    env_retry_s: float = 10.0
+    close_grace_s: float = 15.0
+
+    def validate(self) -> None:
+        for name in ("interval_s", "model_timeout_s", "env_retry_s", "close_grace_s"):
+            if getattr(self, name) <= 0:
+                raise ConfigError(f"{name} must be positive")
+        if self.memory_reserve_mb < 0 or self.per_solver_mb <= 0:
+            raise ConfigError("memory reserve must not be negative and per solver mb must be positive")
+
+
+@dataclass(frozen=True)
+class EnvConfig:
+    run_mode: str
+    solver_api_base: str
+    solver_token: str = field(repr=False)
+    model: ModelConfig
+    limits: Limits
+    resource_probe: str = "host"
+    runs_dir: str = "runs"
+    solver: SolverConfig = field(default_factory=SolverConfig)
+    dispatcher: DispatcherConfig = field(default_factory=DispatcherConfig)
+
+    def validate(self) -> None:
+        if self.run_mode not in RUN_MODES:
+            raise ConfigError(f"unsupported run mode {self.run_mode!r}")
+        if not self.solver_api_base.strip():
+            raise ConfigError("solver api base is empty")
+        if not self.solver_token:
+            raise ConfigError("solver token is missing")
+        if self.resource_probe not in PROBE_MODES:
+            raise ConfigError(f"unsupported resource probe {self.resource_probe!r}")
+        if not self.runs_dir.strip():
+            raise ConfigError("runs dir is empty")
+        self.model.validate()
+        self.limits.validate()
+        self.solver.validate()
+        self.dispatcher.validate()
+
+    def public_view(self) -> dict[str, object]:
+        return {
+            "run_mode": self.run_mode,
+            "solver_api_base": self.solver_api_base,
+            "solver_token_present": bool(self.solver_token),
+            "model": self.model.public_view(),
+            "limits": {
+                "max_online_envs": self.limits.max_online_envs,
+                "env_duration_s": self.limits.env_duration_s,
+                "attempt_duration_s": self.limits.attempt_duration_s,
+            },
+            "resource_probe": self.resource_probe,
+            "runs_dir": self.runs_dir,
+        }
+
+
+def _required(environ: Mapping[str, str], name: str) -> str:
+    value = environ.get(name, "").strip()
+    if not value:
+        raise ConfigError(f"missing required environment variable {name}")
+    return value
+
+
+def _secret(environ: Mapping[str, str], name: str, file_name: str) -> str:
+    value = environ.get(name, "").strip()
+    if value:
+        return value
+    path = environ.get(file_name, "").strip()
+    if not path:
+        raise ConfigError(f"missing {name} or {file_name}")
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise ConfigError(f"cannot read {file_name}: {exc}") from exc
+
+
+def _float(environ: Mapping[str, str], name: str, default: float) -> float:
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a number") from exc
+
+
+def _int(environ: Mapping[str, str], name: str, default: int) -> int:
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be an integer") from exc
+
+
+def _required_float(environ: Mapping[str, str], name: str) -> float:
+    raw = _required(environ, name)
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a number") from exc
+
+
+def _required_int(environ: Mapping[str, str], name: str) -> int:
+    raw = _required(environ, name)
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be an integer") from exc
+
+
+def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
+    env = os.environ if environ is None else environ
+    model_name = _required(env, "ARENA_MODEL_NAME")
+    allowed_raw = env.get("ARENA_ALLOWED_MODELS", "").strip()
+    allowed = tuple(item.strip() for item in allowed_raw.split(",") if item.strip()) or (model_name,)
+    model = ModelConfig(
+        name=model_name,
+        base_url=_required(env, "ARENA_MODEL_BASE_URL"),
+        api_key=_secret(env, "ARENA_MODEL_API_KEY", "ARENA_MODEL_API_KEY_FILE"),
+        allowed_models=allowed,
+        timeout_s=_float(env, "ARENA_MODEL_TIMEOUT_S", 600.0),
+        max_concurrency=_int(env, "ARENA_MODEL_MAX_CONCURRENCY", 8),
+        max_retries=_int(env, "ARENA_MODEL_MAX_RETRIES", 3),
+        retry_backoff_s=_float(env, "ARENA_MODEL_RETRY_BACKOFF_S", 1.0),
+    )
+    limits = Limits(
+        max_online_envs=_required_int(env, "ARENA_MAX_ONLINE_ENVS"),
+        env_duration_s=_required_float(env, "ARENA_ENV_DURATION_S"),
+        attempt_duration_s=_required_float(env, "ARENA_ATTEMPT_DURATION_S"),
+    )
+    solver = SolverConfig(
+        bootstrap_timeout_s=_float(env, "ARENA_BOOTSTRAP_TIMEOUT_S", 900.0),
+        explore_timeout_s=_float(env, "ARENA_EXPLORE_TIMEOUT_S", 900.0),
+        reason_timeout_s=_float(env, "ARENA_REASON_TIMEOUT_S", 180.0),
+        wrap_timeout_s=_float(env, "ARENA_WRAP_TIMEOUT_S", 180.0),
+        heartbeat_interval_s=_float(env, "ARENA_HEARTBEAT_INTERVAL_S", 15.0),
+        max_turns=_int(env, "ARENA_MAX_TURNS", 200),
+        bash_auto_bg_s=_float(env, "ARENA_BASH_AUTO_BG_S", 45.0),
+        bash_max_timeout_s=_float(env, "ARENA_BASH_MAX_TIMEOUT_S", 120.0),
+        idle_backoff_s=_float(env, "ARENA_IDLE_BACKOFF_S", 2.0),
+        jobs_limit=_int(env, "ARENA_JOBS_LIMIT", 4),
+    )
+    dispatcher = DispatcherConfig(
+        interval_s=_float(env, "ARENA_DISPATCH_INTERVAL_S", 75.0),
+        model_timeout_s=_float(env, "ARENA_DISPATCH_MODEL_TIMEOUT_S", 180.0),
+        memory_reserve_mb=_float(env, "ARENA_MEMORY_RESERVE_MB", 2048.0),
+        per_solver_mb=_float(env, "ARENA_PER_SOLVER_MB", 256.0),
+        env_retry_s=_float(env, "ARENA_ENV_RETRY_S", 10.0),
+        close_grace_s=_float(env, "ARENA_CLOSE_GRACE_S", 15.0),
+    )
+    config = EnvConfig(
+        run_mode=env.get("ARENA_RUN_MODE", "local-interactive").strip(),
+        solver_api_base=_required(env, "ARENA_SOLVER_API_BASE"),
+        solver_token=_secret(env, "ARENA_SOLVER_TOKEN", "ARENA_SOLVER_TOKEN_FILE"),
+        model=model,
+        limits=limits,
+        resource_probe=env.get("ARENA_RESOURCE_PROBE", "host").strip(),
+        runs_dir=env.get("ARENA_RUNS_DIR", "runs").strip() or "runs",
+        solver=solver,
+        dispatcher=dispatcher,
+    )
+    config.validate()
+    return config

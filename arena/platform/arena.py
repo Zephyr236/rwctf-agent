@@ -1,0 +1,165 @@
+"""Cyber Arena solver API adapter (OpenAI-like HTTP JSON over urllib)."""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+from arena.platform.base import (
+    ChallengeMeta,
+    FileEntry,
+    PlatformError,
+    PlatformHTTPError,
+    SubmitResult,
+)
+
+RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504}
+
+
+class ArenaPlatformClient:
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        *,
+        timeout_s: float = 30.0,
+        start_wait_s: int = 30,
+        close_wait_s: int = 30,
+        max_retries: int = 3,
+        backoff_s: float = 0.5,
+        sleep: Any = time.sleep,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self._token = token
+        self.timeout_s = timeout_s
+        self.start_wait_s = start_wait_s
+        self.close_wait_s = close_wait_s
+        self.max_retries = max_retries
+        self.backoff_s = backoff_s
+        self._sleep = sleep
+
+    def __repr__(self) -> str:
+        return f"ArenaPlatformClient(base_url={self.base_url!r})"
+
+    def _headers(self, has_body: bool) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {self._token}", "BENCHMARK_TOKEN": self._token}
+        if has_body:
+            headers["Content-Type"] = "application/json"
+        return headers
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        absolute: bool = False,
+        expect_json: bool = True,
+    ) -> Any:
+        url = path if absolute else self.base_url + path
+        if params:
+            query = {key: value for key, value in params.items() if value is not None}
+            if query:
+                url = f"{url}?{urllib.parse.urlencode(query)}"
+        data = None if json_body is None else json.dumps(json_body).encode("utf-8")
+        headers = self._headers(data is not None)
+        last_error: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            request = urllib.request.Request(url, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+                    payload = response.read()
+                    content_type = response.headers.get("Content-Type", "")
+                break
+            except urllib.error.HTTPError as exc:
+                body = exc.read()
+                if exc.code in RETRYABLE_STATUS and attempt < self.max_retries:
+                    self._sleep(self.backoff_s * (2**attempt))
+                    continue
+                snippet = body.decode("utf-8", errors="replace")[:200]
+                raise PlatformHTTPError(exc.code, f"platform HTTP {exc.code}: {snippet}") from exc
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_error = exc
+                if attempt < self.max_retries:
+                    self._sleep(self.backoff_s * (2**attempt))
+                    continue
+                raise PlatformError(f"platform request failed: {exc}") from exc
+        else:  # pragma: no cover - loop always breaks or raises
+            raise PlatformError(f"platform request failed: {last_error}")
+        if not expect_json:
+            return payload
+        if "json" not in content_type.lower() and not payload.lstrip().startswith((b"{", b"[")):
+            raise PlatformError(f"unexpected content type from platform: {content_type!r}")
+        try:
+            return json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise PlatformError("invalid JSON response from platform") from exc
+
+    def list_challenges(self) -> list[ChallengeMeta]:
+        payload = self._request("GET", "/challenges")
+        if isinstance(payload, dict):
+            payload = payload.get("items") or payload.get("challenges") or []
+        if not isinstance(payload, list):
+            raise PlatformError("unexpected challenges response")
+        return [ChallengeMeta.from_payload(item) for item in payload if isinstance(item, dict)]
+
+    def list_files(self, code: str) -> list[FileEntry]:
+        payload = self._request("GET", "/challenges/files", params={"unique_code": code})
+        entries = payload.get("entries") if isinstance(payload, dict) else payload
+        if not isinstance(entries, list):
+            raise PlatformError("unexpected files response")
+        return [FileEntry.from_payload(item) for item in entries if isinstance(item, dict)]
+
+    def download_file(self, code: str, entry: FileEntry) -> bytes:
+        if entry.url:
+            url = entry.url
+            if not url.startswith(("http://", "https://")):
+                url = urllib.parse.urljoin(self.base_url + "/", url)
+            data = self._request("GET", url, absolute=True, expect_json=False)
+        else:
+            data = self._request(
+                "GET",
+                "/challenges/files",
+                params={"unique_code": code, "path": entry.path},
+                expect_json=False,
+            )
+        if not isinstance(data, bytes):
+            raise PlatformError("unexpected file download payload")
+        if entry.size >= 0 and len(data) != entry.size:
+            raise PlatformError(f"file size mismatch for {entry.path}: got {len(data)}, expected {entry.size}")
+        return data
+
+    def start_env(self, code: str) -> dict[str, Any]:
+        payload = self._request(
+            "POST",
+            "/challenges/start",
+            params={"unique_code": code, "wait": self.start_wait_s},
+        )
+        if not isinstance(payload, dict):
+            raise PlatformError("unexpected start response")
+        return payload
+
+    def close_env(self, code: str) -> dict[str, Any]:
+        payload = self._request(
+            "POST",
+            "/challenges/close",
+            params={"unique_code": code, "wait": self.close_wait_s},
+        )
+        if not isinstance(payload, dict):
+            raise PlatformError("unexpected close response")
+        return payload
+
+    def submit_flag(self, code: str, flag: str) -> SubmitResult:
+        payload = self._request(
+            "POST",
+            "/challenges/submit",
+            json_body={"unique_code": code, "flag": flag},
+        )
+        if not isinstance(payload, dict):
+            raise PlatformError("unexpected submit response")
+        return SubmitResult.from_payload(payload)
