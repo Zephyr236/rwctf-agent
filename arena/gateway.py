@@ -129,6 +129,7 @@ class ModelGateway:
         self._sleep = sleep
         self.stats = GatewayStats()
         self._semaphore = threading.BoundedSemaphore(config.max_concurrency)
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self._server: _GatewayServer | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
@@ -181,7 +182,7 @@ class ModelGateway:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.config.timeout_s) as response:
+            with self._opener.open(request, timeout=self.config.timeout_s) as response:
                 raw = response.read()
                 try:
                     body = json.loads(raw.decode("utf-8"))
@@ -234,6 +235,7 @@ class ModelClient:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout_s = timeout_s
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def chat(
         self,
@@ -261,7 +263,7 @@ class ModelClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout_s or self.timeout_s) as response:
+            with self._opener.open(request, timeout=timeout_s or self.timeout_s) as response:
                 body = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             try:

@@ -297,6 +297,7 @@ def test_models_validation_and_edge_cases() -> None:
         {"unique_code": "y", "container_addr": ["1.1.1.1:1"], "data_plane": True}
     )
     assert data_plane_meta.online is True
+    assert ChallengeMeta.from_payload({"unique_code": "z", "data_plane": True}).online is True
     with pytest.raises(PlatformError):
         ChallengeMeta.from_payload({"title": "no code"})
     entry = FileEntry.from_payload({"name": "f.txt", "size": "bad"})

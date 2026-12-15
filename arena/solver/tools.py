@@ -417,7 +417,14 @@ class SolverTools:
             raise ToolError("flag must be a non-empty string")
         if self.platform is None:
             raise ToolError("platform submit is not configured")
-        result = self.platform.submit_flag(self.challenge, flag.strip())
+        try:
+            result = self.platform.submit_flag(self.challenge, flag.strip())
+        except PlatformError as exc:
+            text = str(exc).lower()
+            if "not_started" not in text:
+                raise
+            self.platform.start_env(self.challenge)
+            result = self.platform.submit_flag(self.challenge, flag.strip())
         return json.dumps(result.to_dict(), ensure_ascii=False)
 
     def _require_final(self, expected: str) -> None:

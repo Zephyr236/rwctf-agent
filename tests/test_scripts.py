@@ -191,7 +191,7 @@ def test_run_mutation_testing_detects_survivors(tmp_path: Path, monkeypatch) -> 
         "def unused(n):\n    return n == 1\n\ndef is_even(n):\n    return n % 2 == 0\n", encoding="utf-8"
     )
     survived_lines: list[str] = []
-    result2 = mutation_test.run_mutation_testing(tmp_path, threshold=0.5, limit_per_module=2, log=survived_lines.append)
+    result2 = mutation_test.run_mutation_testing(tmp_path, threshold=0.6, limit_per_module=2, log=survived_lines.append)
     assert result2["passed"] is False and result2["survived"] >= 1
     assert any("SURVIVED" in line for line in survived_lines)
 

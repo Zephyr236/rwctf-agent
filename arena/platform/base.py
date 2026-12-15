@@ -83,7 +83,7 @@ class ChallengeMeta:
         online = (
             "online" in {tag.lower() for tag in tags}
             or payload.get("online") is True
-            or bool(payload.get("data_plane") and addrs)
+            or bool(payload.get("data_plane"))
         )
         return cls(
             code=code,

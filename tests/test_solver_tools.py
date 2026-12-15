@@ -13,13 +13,24 @@ from arena.solver.tools import SolverTools, ToolError, tool_schemas
 
 
 class FakePlatform:
-    def __init__(self, correct: bool = True) -> None:
+    def __init__(self, correct: bool = True, not_started_once: bool = False) -> None:
         self.correct = correct
         self.calls: list[tuple[str, str]] = []
+        self.started: list[str] = []
+        self.not_started_once = not_started_once
 
     def submit_flag(self, code: str, flag: str) -> SubmitResult:
         self.calls.append((code, flag))
+        if self.not_started_once:
+            self.not_started_once = False
+            from arena.platform.base import PlatformHTTPError
+
+            raise PlatformHTTPError(409, 'platform HTTP 409: {"code":"challenge_not_started"}')
         return SubmitResult(correct=self.correct, message="ok" if self.correct else "wrong", total_flag_count=1)
+
+    def start_env(self, code: str) -> dict:
+        self.started.append(code)
+        return {"unique_code": code}
 
 
 @pytest.fixture()
@@ -181,6 +192,16 @@ def test_graph_and_platform_tools(tmp_path: Path, graph_env) -> None:
         call(tools, "unknown_tool")
     with pytest.raises(ToolError):
         tools.dispatch("bash", "not-a-dict")
+
+
+def test_submit_flag_starts_challenge_when_not_started(tmp_path: Path, graph_env) -> None:
+    graph, _ = graph_env
+    platform = FakePlatform(correct=True, not_started_once=True)
+    tools = make_tools(tmp_path, graph, platform=platform)
+    result = json.loads(call(tools, "submit_flag", flag="flag{test}"))
+    assert result["correct"] is True
+    assert platform.started == ["ch1"]
+    assert len(platform.calls) == 2
 
 
 def test_submit_flag_without_platform(tmp_path: Path, graph_env) -> None:
