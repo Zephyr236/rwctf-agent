@@ -1,0 +1,19 @@
+name: smoke
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Print environment
+        run: |
+          echo "GitHub Actions is working"
+          python3 --version
+          ls -la
