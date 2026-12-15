@@ -249,6 +249,22 @@ def test_conclude_fact_with_completion(tmp_path: Path, graph_env) -> None:
     assert graph.get_project("ch1")["project"]["status"] == "completed"
 
 
+def test_conclude_fact_self_completion(tmp_path: Path, graph_env) -> None:
+    graph, _ = graph_env
+    tools = make_tools(tmp_path, graph)
+    content = json.loads(
+        call(
+            tools,
+            "conclude_fact",
+            description="flag accepted",
+            complete_from=["self"],
+            complete_description="goal met",
+        )
+    )
+    assert content["completion"]["project"]["status"] == "completed"
+    assert content["completion"]["intent"]["from"] == ["f001"]
+
+
 def test_release_intent(tmp_path: Path, graph_env) -> None:
     graph, _ = graph_env
     tools = make_tools(tmp_path, graph)

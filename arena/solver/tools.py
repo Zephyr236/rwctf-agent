@@ -116,7 +116,8 @@ def tool_schemas(task_kind: str) -> list[dict[str, Any]]:
             _fn(
                 "conclude_fact",
                 "Finish this task: record an objective conclusion Fact for the held Intent. "
-                "If the conclusion proves the goal is met, also pass complete_from and complete_description.",
+                "If the conclusion proves the goal is met, also pass complete_from (existing Fact ids, "
+                "or ['self'] to use the Fact created by this call) and complete_description.",
                 {
                     "description": {"type": "string", "description": "objective conclusion"},
                     "complete_from": {"type": "array", "items": {"type": "string"}},
@@ -452,8 +453,10 @@ class SolverTools:
         concluded = self.graph.conclude_intent(self.challenge, self.intent_id, self.worker_id, description.strip())
         completion = None
         if complete_from is not None:
+            new_fact_id = concluded["fact"]["id"]
+            resolved = [new_fact_id if fid in ("self", "new", "this") else fid for fid in complete_from]
             completion = self.graph.complete_project(
-                self.challenge, complete_from, str(complete_description).strip(), self.worker_id
+                self.challenge, resolved, str(complete_description).strip(), self.worker_id
             )
         self.final_action = "conclude"
         self.final_result = {

@@ -38,7 +38,8 @@ def bootstrap_prompt(origin: str, goal: str, hints_json: str, graph_yaml: str, t
 {graph_yaml}
 
 结束时必须调用 conclude_fact：
-- 如果已解出：description 写关键结论（包含 flag 与平台校验结果），并传 complete_from 和 complete_description。
+- 如果已解出：description 写关键结论（包含 flag 与平台校验结果），并传 `complete_from=["self"]`（表示用刚写入的
+  这条 Fact 完成项目）和 complete_description。
 - 如果时间快到或确实无法继续：description 写你已确认的最关键客观发现（即使是初步进展）。
 不要过早放弃；持续尝试直到解出或时间用完。"""
 
@@ -56,7 +57,7 @@ def explore_prompt(intent_id: str, intent_description: str, graph_yaml: str, tim
 
 执行这条探索。结束时必须调用 conclude_fact(description=客观结论)（即使尝试失败，也要写客观结论），
 或调用 release_intent(reason=硬失败原因，例如环境不可用且无法继续）。
-如果据此找到 flag 并 submit_flag 成功：在 conclude_fact 里同时传 complete_from 和 complete_description。"""
+如果据此找到 flag 并 submit_flag 成功：在 conclude_fact 里同时传 `complete_from=["self"]` 和 complete_description。"""
 
 
 def reason_prompt(graph_yaml: str, fact_ids_json: str, open_intents_json: str, time_left_s: int) -> str:
