@@ -12,6 +12,17 @@
 | 一轮 / 轮次 | Turn | solver 调用一次模型并执行相应工具动作的过程。 |
 | 测评 | Run / Campaign | 本地启动一次 attempt 的完整运行记录（日志、状态、遥测）。 |
 
+## 开发期与运行期
+
+| 中文 | English | 含义 |
+|---|---|---|
+| 开发智能体 | Coding Agent | 维护、开发、优化调整整个项目的智能体：在仓库上改代码、测试、文档和 lint 规则，按 CI 审查与运行数据分析修复问题；不参与比赛运行时的解题。 |
+| 参赛智能体 | Competition Agent（仓库名 `rwctf-agent`） | 本项目本身：比赛运行时的自主解题系统，由 Dispatcher、多个 Solver、Challenge Graph、Model Gateway、Platform Adapter、Resource Probe 等组成；是开发智能体的产出物。 |
+| 开发期 | Development Phase | 开发智能体维护和迭代项目的阶段（写代码/测试/文档，通过 CI 门禁）。 |
+| 运行期 | Runtime Phase | 参赛智能体在赛前测试或正式比赛中运行的阶段（调度、图探索、解题）。 |
+
+> 注意：本表下方的「项目 / Project」是 Challenge Graph 里的图实例（一道题一张图），不是「本项目」。本项目统一叫「参赛智能体（Competition Agent / rwctf-agent）」。
+
 ## 题目图（参考 Cairn 的 Fact–Intent 图）
 
 | 中文 | English | 含义 |

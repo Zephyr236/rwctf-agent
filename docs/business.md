@@ -1,6 +1,6 @@
 # 业务文档（Business Requirements）
 
-本文件是本项目的业务真相源，供开发、测试和 CI 审查 agent 使用。术语见 `docs/glossary.md`，完整设计见 `docs/plan.md`。
+本文件是本项目的业务真相源，供开发智能体（Coding Agent）、测试和 CI 审查 agent 使用。术语见 `docs/glossary.md`，完整设计见 `docs/plan.md`。
 
 ## 1. 产品目标
 
