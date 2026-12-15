@@ -3,6 +3,9 @@
 这份文档只讲一件事：怎么用本机装好的 `browser-use` 去操作比赛平台（https://cyber-arena.chaitin.cn），
 包括登录态检查、找比赛、发起/查看 attempt、点「启动接入」、查看状态等常见操作。
 
+> 本文档是给**开发智能体（Coding Agent）**在赛前测试/调试时使用的操作手册。
+> **参赛智能体（Competition Agent）运行时不使用 browser-use**，只从环境注入的配置启动。
+
 ---
 
 ## 1. 本机环境

@@ -91,7 +91,8 @@
   submit flag、接入配置）；不同环境的端点和鉴权差异都在适配器内处理（见 `docs/environments.md`）。
 - **Resource Probe**：上报当前环境的真实资源（宿主或容器 cgroup 限额），供 Dispatcher 决策。
 - **Environment Profile**：环境档案（注入配置）：启动方式、凭据来源、模型配置、平台限制、资源模式、网络方式等。
-- **Dashboard / Telemetry**：本地看板、运行日志、报告。
+- **运行遥测 / 调试看板**：运行日志、报告是参赛智能体运行期产出；本地只读看板是开发/调试工具
+  （开发智能体观察用），不属于参赛智能体运行时核心。
 
 ---
 
@@ -269,10 +270,11 @@
 - 平台接入由 **Platform Adapter** 归一化：列题、读题面/附件、start/close 环境、submit flag、读取结果；
   核心只依赖统一接口。
 - 环境相关的接入方式、凭据来源、模型配置均为变量，由环境注入/适配器处理：
-  - interactive 测试环境（当前使用）：操作员通过控制台/API 创建 attempt、启动接入、取得 solver token 与网络接入
-    （操作细节见 `browser-use-cyber-arena.md`）；
-  - hosted 正式赛环境：平台部署运行并注入 `BENCHMARK_TOKEN`、solver API 地址、模型配置；容器自动启动，
-    不需要浏览器控制台。
+  - interactive 测试环境（当前使用）：**开发智能体**在测试/调试时通过控制台/API 创建 attempt、启动接入、
+    取得 solver token 与网络接入（操作细节见 `browser-use-cyber-arena.md`），再注入给参赛智能体；
+  - hosted 正式赛环境：平台部署运行并注入 `BENCHMARK_TOKEN`、solver API 地址、模型配置；容器自动启动。
+- **参赛智能体运行时不需要 browser-use、不操作控制台、不调用 participant API**；这些只属于开发智能体在
+  interactive 测试环境中的测试准备。
 - 凭据只来自环境注入或环境指定的仓库外来源（不写死路径），绝不进 Git、图、prompt 或日志；
   attempt 的接入配置在启动 solver 进程时通过进程环境注入。
 - 具体字段和两个环境档案示例见 `docs/environments.md`。
@@ -284,7 +286,8 @@
 - `runs/<run-id>/env-state.json`：环境状态快照（由 Dispatcher 记录）。
 - `runs/<run-id>/work/<challenge>/lane-<k>/`：各 solver 工作目录（题面/附件副本、自己的文件）。
 - `runs/<run-id>/report.json`：运行结束报告（解出情况、平台校验结果、耗时、统计）。
-- 本地看板（只读）：调度决定与理由、每道题的图状态/环境/solver、资源与时间线。
+- 本地看板（只读，开发智能体调试/观察用，不属于参赛智能体运行时核心）：调度决定与理由、
+  每道题的图状态/环境/solver、资源与时间线。
 - 统计指标：任务数、模型调用次数/耗时/错误、solver 内存、环境启动/回收次数、等待时间。
 
 ### 3.7 完整性 / 反作弊
@@ -313,14 +316,17 @@
 
 **模块划分（初步，不先定死目录和文件名，实现时按需调整）**
 
-- 图存储与协议（SQLite 持久化 + 本地 HTTP API + 导出）
-- 调度者（状态采集、LLM 决策与校验、分配执行、在线环境控制；依赖归一化接口，不感知环境）
-- 解题者（任务循环、bootstrap/reason/explore 任务、工具集、prompt）
-- 变量层：Environment Profile（注入配置）+ Platform Adapter（平台接入归一化）+ Resource Probe（host/cgroup 资源）
-- 模型网关（本地 OpenAI 兼容端点、并发/重试/统计）
-- 运行入口、本地看板、运行前检查
-- 测试、lint 规则与 CI（含 5 个 LLM 审查 agent）
-- 文档：术语表 `glossary.md`、计划 `plan.md`、环境档案 `environments.md`、业务 `business.md`、
+- **参赛智能体（运行期）**：
+  - 图存储与协议（SQLite 持久化 + 本地 HTTP API + 导出）
+  - 调度者（状态采集、LLM 决策与校验、分配执行、在线环境控制；依赖归一化接口，不感知环境）
+  - 解题者（任务循环、bootstrap/reason/explore 任务、工具集、prompt）
+  - 变量层：Environment Profile（注入配置）+ Platform Adapter（平台接入归一化）+ Resource Probe（host/cgroup 资源）
+  - 模型网关（本地 OpenAI 兼容端点、并发/重试/统计）
+  - 运行入口（读取注入配置 → 启动 → 遥测/报告）
+- **开发/测试工具（开发期，开发智能体使用，不属于参赛智能体运行时）**：
+  - 本地只读看板、运行前检查（preflight）、browser-use 控制台测试操作（仅 interactive 测试环境）
+  - 测试脚本与 mock 平台/mock 模型、lint 规则、CI 工作流与 5 个 LLM 审查 agent
+- **文档**：术语表 `glossary.md`、计划 `plan.md`、环境档案 `environments.md`、业务 `business.md`、
   规则不变量 `rules-invariants.md`、反作弊 `anti-cheat.md`、注释规范 `comment-policy.md`、
   重复犯错记录 `mistake-ledger.md`
 
@@ -504,29 +510,35 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
 
 ---
 
-## 7. 一次测评的运行流程（通用核心流程 + 环境变量初始化）
+## 7. 运行流程：开发智能体测试 vs 参赛智能体运行时
 
-**通用核心流程（不随环境变化）**
+### 7.1 开发智能体测试/调试流程（开发期，开发智能体执行）
 
-1. 加载环境注入/配置（EnvConfig：凭据来源、模型配置与允许列表、solver API、平台限制、资源探测方式、
-   网络方式、运行形态）；运行前检查 + 配置校验；确认 CI（测试、覆盖率、变异测试、lint 规则、
-   5 个 LLM 审查 agent）已通过。
-2. 根据当前环境档案初始化平台接入（Platform Adapter）：
-   - `local-interactive`（测试）：操作员按 `browser-use-cyber-arena.md` 创建/启动 attempt、启动接入，
-     把 solver token、网络接入等注入运行环境（详细步骤只属于该档案）；
-   - `hosted`（正式赛）：平台部署运行并自动注入 `BENCHMARK_TOKEN`、solver API 地址、模型配置，
-     容器 entrypoint 直接启动，无浏览器/participant 步骤。
-3. 启动运行入口：
-   - 起 Graph Store、Model Gateway（用注入的模型配置和允许列表）；
-   - 从平台接口拉取当前环境的题目与题面/附件 → 为每题建 Project（origin/goal）；
-   - Dispatcher 首次决策 → 启动 solvers，并直接开关在线环境（上限/时长来自平台元数据或注入配置）；
-   - 打开看板观察（只读，不干预）。
-4. 到达环境给定的时间上限或全部完成：收尾、汇总平台结果、写报告。
-5. 看报告做运行数据分析：问题清单 → 修复 → 补测试 / 补 lint 规则 → 更新 `docs/mistake-ledger.md`
+1. 运行前检查 + 配置校验（注入配置、模型允许列表、凭据、端点、内存/进程、时间窗口）；确认 CI 通过
+   （测试、覆盖率、变异测试、lint 规则、5 个 LLM 审查 agent）。
+2. 准备环境变量：
+   - `local-interactive`（测试）：开发智能体按 `browser-use-cyber-arena.md` 用 browser-use/平台 API 创建测试
+     attempt、启动接入、取得 solver token 与网络接入，组装成注入配置（browser-use 只在这里使用）；
+   - `hosted`（正式赛）：平台部署我们的镜像/运行时并自动注入配置，开发智能体不需要 browser-use 步骤。
+3. 启动参赛智能体（运行入口）；打开只读看板观察（开发调试用，只读不干预）。
+4. 到达环境给定的时间上限或全部完成：收尾、读取运行报告。
+5. 运行数据分析：问题清单 → 修复 → 补测试 / 补 lint 规则 → 更新 `docs/mistake-ledger.md`
    （重复犯错记录，Agent 5 的依据）→ 下一轮；CI 中 5 个 LLM 审查 agent 的结论同步修复。
 
+### 7.2 参赛智能体运行时流程（运行期）
+
+1. 读取环境注入的配置（EnvConfig：凭据来源、模型配置与允许列表、solver API、平台限制、资源探测方式、
+   网络方式、运行形态）。
+2. 通过 Platform Adapter 拉取当前环境的题目与题面/附件 → 为每题建 Project（origin/goal）。
+3. Dispatcher 首次决策 → 起停 solvers，并直接调平台 API 开关在线环境（上限/时长来自平台元数据或注入配置）。
+4. Solvers 按确定性任务循环在图上探索（bootstrap/reason/explore），经 Model Gateway 调模型。
+5. 到达时间上限或全部完成：收尾、汇总平台结果、写报告（遥测）。
+
+**参赛智能体运行时不使用 browser-use、不操作控制台、不调用 participant API**；这些只属于开发智能体在
+interactive 测试环境中的测试准备。
+
 **换环境**：只需切换 Environment Profile（注入配置），必要时切换 Platform Adapter / Resource Probe；
-核心流程（本节的通用部分）不需要改动。两个档案示例见 `docs/environments.md`。
+核心流程（7.2）不需要改动。两个档案示例见 `docs/environments.md`。
 
 ---
 

@@ -20,6 +20,7 @@
 | 参赛智能体 | Competition Agent（仓库名 `rwctf-agent`） | 本项目本身：比赛运行时的自主解题系统，由 Dispatcher、多个 Solver、Challenge Graph、Model Gateway、Platform Adapter、Resource Probe 等组成；是开发智能体的产出物。 |
 | 开发期 | Development Phase | 开发智能体维护和迭代项目的阶段（写代码/测试/文档，通过 CI 门禁）。 |
 | 运行期 | Runtime Phase | 参赛智能体在赛前测试或正式比赛中运行的阶段（调度、图探索、解题）。 |
+| 开发/调试工具 | Dev Tooling | 开发智能体在开发期测试/调试用的工具（browser-use 控制台操作、只读看板、运行前检查、测试/mock、CI 审查等）；不属于参赛智能体运行时。 |
 
 > 注意：本表下方的「项目 / Project」是 Challenge Graph 里的图实例（一道题一张图），不是「本项目」。本项目统一叫「参赛智能体（Competition Agent / rwctf-agent）」。
 

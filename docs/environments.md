@@ -14,6 +14,8 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
   资源限制与测量方式、网络/目标访问方式、题集数据、启动方式/运行形态、时间窗口、测试环境操作步骤。
 - **运行期状态**（图内容、solver 进程、环境开关、调度决定）是核心在给定变量下运行产生的结果，
   不属于变量层。
+- **开发/调试工具**（browser-use 控制台操作、本地看板、运行前检查、测试/mock、CI 审查等）属于开发智能体
+  在开发期测试/调试时使用的工具，**不属于参赛智能体运行时**；参赛智能体运行期不需要 browser-use、不操作控制台。
 
 ## 2. 归一化接口
 
@@ -70,16 +72,17 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
 | 资源限制与测量 | 主机或 cgroup 的内存/CPU/磁盘限额 | ResourceProbe 模式 |
 | 网络/目标访问 | 直连/代理；目标地址；出网白名单 | 环境变量 / 平台 |
 | 题集数据 | 题号、题面、附件、在线/离线、flag（静态或按 attempt 生成） | 平台 API |
-| 启动方式与运行形态 | local-interactive（操作员步骤）或 hosted（平台自动启动） | 启动命令 / 平台注入 |
+| 启动方式与运行形态 | local-interactive（开发智能体测试准备）或 hosted（平台自动启动） | 启动命令 / 平台注入 |
 | 时间窗口 | attempt 可用时间与剩余时间 | 平台/调度 |
-| 测试环境操作步骤 | 浏览器控制台建 attempt、启动接入、取 Agent 凭据等 | 仅 interactive 测试档案使用 |
+| 测试环境操作步骤 | 浏览器控制台建 attempt、启动接入、取 Agent 凭据等（开发智能体在测试/调试时执行） | 仅 interactive 测试档案使用；不属于参赛智能体运行时 |
 
 ## 4. 两个环境档案（示例；具体数值以平台元数据/注入配置为准）
 
 ### 4.1 赛前测试（当前使用：local-interactive）
 
-- **运行形态**：本机运行；操作员通过浏览器控制台/API 创建 attempt、启动接入、取得 solver token 与网络接入
-  （具体步骤见 `browser-use-cyber-arena.md`）。
+- **运行形态**：开发智能体在测试/调试时，用 browser-use/平台 API 通过浏览器控制台创建 attempt、启动接入、
+  取得 solver token 与网络接入（具体步骤见 `browser-use-cyber-arena.md`），再把这些变量注入给参赛智能体；
+  **参赛智能体运行时不使用 browser-use、不操作控制台、不调用 participant API**，只从注入配置启动。
 - **凭据与配置**：平台 participant token、solver token、access 信息、模型 key 保存在仓库外（如 `/root` 文件），
   由启动脚本读取后注入进程环境。
 - **平台接入**：participant API 创建 attempt；access 接口给出网络接入（例如 SOCKS5 代理）；
@@ -101,8 +104,8 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
 
 1. 提供新的环境注入/配置（凭据、solver API、模型、限制、资源探测方式、网络、运行形态）；
 2. 如新平台接入形态不同：选择/实现对应 PlatformAdapter（只改适配层）；
-3. 运行前检查（preflight）：校验注入配置（必要字段齐全、模型在允许列表、端点可达）；
-4. 启动同一个运行入口，核心无需修改；
+3. 开发智能体执行运行前检查（preflight）：校验注入配置（必要字段齐全、模型在允许列表、端点可达）；
+4. 启动同一个参赛智能体运行入口，核心无需修改；
 5. 不修改不变量相关文档/规则。
 
 ## 6. 硬性要求

@@ -100,25 +100,37 @@
 - 平台接入由 **Platform Adapter** 归一化，核心只依赖统一语义接口：列题、读题面/附件、启动/关闭在线环境、
   提交 flag、读取结果。
 - 不同环境的接入方式与凭据来源是变量（示例见 `docs/environments.md`）：
-  - interactive 环境：操作员/脚本创建 attempt、启动接入，取得 solver token 与网络接入信息；
-  - hosted 环境：平台部署运行并注入 `BENCHMARK_TOKEN`、solver API 地址、模型配置等，进程自动启动，
-    不需要浏览器控制台。
+  - interactive 测试环境：由**开发智能体**在测试/调试时创建 attempt、启动接入，取得 solver token 与网络接入信息，
+    再注入给参赛智能体；
+  - hosted 环境：平台部署运行并注入 `BENCHMARK_TOKEN`、solver API 地址、模型配置等，进程自动启动。
+- **参赛智能体运行时不需要 browser-use、不操作控制台、不调用 participant API**；这些操作只属于开发智能体在
+  interactive 测试环境中的测试准备。
 - solver API 的 base URL、鉴权方式、字段细节由适配器处理，不写死在核心。
 - 凭据只来自环境注入或环境指定的仓库外来源（不写死路径），不进 Git、不进图、不进 prompt、不进日志；
   attempt 的接入配置在启动 solver 进程时通过进程环境注入。
 
-### 2.6 可观测性
+### 2.6 运行遥测与调试看板
 
-- `runs/<run-id>/`：`runlog.jsonl`（统一事件日志）、`dispatcher.json`（最近调度决定）、`env-state.json`
-  （环境状态快照）、各 solver 工作目录、`report.json`（运行结束报告）。
-- 只读看板：调度决定与理由、每道题的图状态/环境/solver、资源与时间线。
-- 统计指标：任务数、模型调用次数/耗时/错误、solver 内存、环境启动/回收次数、等待时间。
+- 参赛智能体运行期产出：`runs/<run-id>/` 下的 `runlog.jsonl`（统一事件日志）、`dispatcher.json`
+  （最近调度决定）、`env-state.json`（环境状态快照）、各 solver 工作目录、`report.json`（运行结束报告）；
+  统计指标：任务数、模型调用次数/耗时/错误、solver 内存、环境启动/回收次数、等待时间。
+- 只读看板属于**开发/调试工具**：供开发智能体在测试/调试时观察（调度决定与理由、每道题的图状态/环境/solver、
+  资源与时间线）；不属于参赛智能体运行时核心。
 
-### 2.7 运行流程
+### 2.7 运行流程（开发期测试 vs 运行期）
 
-加载环境注入/配置（环境档案）→ 运行前检查（模型策略、凭据、端点、内存/进程、时间窗口）→
-按当前环境初始化平台接入（interactive 可能需要启动 attempt/接入步骤；hosted 由平台自动注入并启动）→
-启动运行入口 → 观察看板 → 结束写报告 → 运行数据分析（更新 `docs/mistake-ledger.md`、修复、补测试/lint 规则）→ 下一轮。
+**开发智能体测试/调试流程（开发期，开发智能体执行）**
+
+运行前检查与配置校验（模型策略、凭据、端点、内存/进程、时间窗口）→
+准备环境变量（`local-interactive` 测试环境用 browser-use/平台 API 创建测试 attempt、启动接入、取凭据；
+`hosted` 由平台注入）→ 启动参赛智能体 → 观察只读看板 → 结束读取报告 →
+运行数据分析（更新 `docs/mistake-ledger.md`、修复、补测试/lint 规则）→ 下一轮。
+
+**参赛智能体运行时流程（运行期）**
+
+读取环境注入配置（EnvConfig）→ 通过 Platform Adapter 拉取当前环境题目与题面/附件 → 为每题建 Project →
+Dispatcher 决策、起停 Solver、开关在线环境 → Solver 在图上探索、经 Model Gateway 调模型 →
+到达时间上限或全部完成时收尾并写报告。
 
 ## 3. 业务行为到测试的对应要求
 

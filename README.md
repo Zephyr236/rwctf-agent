@@ -12,5 +12,5 @@ Status: repository reset — the project is being redesigned from scratch.
 - `docs/anti-cheat.md` — 反作弊检测标准（作弊行为定义与判定）。
 - `docs/comment-policy.md` — 注释规范（CI 注释审查依据）。
 - `docs/mistake-ledger.md` — 重复犯错记录（由运行数据分析维护，Agent 5 的依据）。
-- `browser-use-cyber-arena.md` — how to drive the Cyber Arena platform console with `browser-use`（仅 interactive 测试环境）。
+- `browser-use-cyber-arena.md` — how to drive the Cyber Arena platform console with `browser-use`（开发智能体测试/调试用，interactive 测试环境；参赛智能体运行时不用）。
 - `.github/workflows/` — CI / automation workflows.
