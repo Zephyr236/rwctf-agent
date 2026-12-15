@@ -1,7 +1,8 @@
 # 项目完整计划（v1）
 
 **项目：** Real World CTF × Agent Challenge（智能体挑战赛）自动解题智能体
-**当前阶段：** 赛前测试（平台提供的 10 题测试环境）验证与迭代；目标为正式赛做准备。
+**当前阶段：** 开发目标是正式比赛；赛前测试作为验证环境（具体题数、时长、限制由平台元数据/注入配置提供，
+示例见 `docs/environments.md`）。
 
 ---
 
@@ -19,22 +20,40 @@
 6. **完整性 / 反作弊**：以 5 份文档（`business.md`、`rules-invariants.md`、`anti-cheat.md`、
    `comment-policy.md`、`mistake-ledger.md`）为依据，在 CI 中运行 5 个 LLM 审查 agent，并在运行后数据分析中
    维护重复犯错记录、补齐 lint 规则。
+7. **不变量通用化 + 变量可注入**：环境之间切换时只替换变量层（凭据/配置来源、模型配置、平台端点/协议、
+   平台限制、资源测量、网络形态、启动方式、题集数据等）；所有变量通过 Environment Profile + Platform Adapter +
+   Resource Probe 进入，核心逻辑不感知具体环境、不写死环境特定值。详见 0.1 与 `docs/environments.md`。
+
+---
+
+## 0.1 不变量与变量（换环境原则）
+
+- **不变量**（换环境不改）：业务目标与规则红线、Dispatcher/Solver/Graph 架构与协议、任务循环、工具语义、
+  Model Gateway、CI/文档/质量流程（`docs/business.md`、`docs/rules-invariants.md` 及本计划）。
+- **变量**（全部动态注入或由适配器处理）：凭据与配置来源、模型名/端点/key 与允许列表、平台 API 端点与协议细节、
+  平台限制与配额、资源限制与测量方式、网络与目标访问、题集数据、启动方式/运行形态、时间窗口、
+  测试环境的浏览器操作步骤。
+- **边界**：变量只从 **Environment Profile + Platform Adapter + Resource Probe** 进入；核心只依赖归一化接口。
+  换环境 = 换注入配置（必要时换适配器/资源探针），核心代码不改。
+- 具体字段、接口和两个环境档案（`local-interactive` 测试 / `hosted` 正式赛）示例见 `docs/environments.md`。
 
 ---
 
 ## 1. 背景、目标与约束
 
-- **比赛**：Real World CTF × Agent Challenge。平台赛前测试提供 10 道题、一次 attempt 5 小时、
-  同时最多 3 个在线环境、单题环境约 30 分钟上限、可重复发起。
-- **目标**：在赛前测试环境里把 10 道题尽可能多地解出来（最终目标是 10/10），验证并优化这套智能体，
-  为正式赛（1 次 attempt、5 小时）做好准备。
+- **比赛**：Real World CTF × Agent Challenge。开发目标是正式比赛；赛前测试是用于验证的测试环境。
+  题目数量、attempt 时长、在线环境并发上限、单题环境时长、attempt 配额等都由当前环境（平台元数据/注入配置）
+  提供，不写死；两个环境档案的示例见 `docs/environments.md`。
+- **目标**：在环境给定的题集内尽可能多地解出题目（正式赛目标全部解出；赛前测试用于验证和迭代这套通用系统），
+  且切换环境只需替换变量/适配器。
 - **硬约束**：
-  - 模型只用 `deepseek-v4.1-flash-eco`（OpenAI 兼容接口 `https://amr-link.open-design.ai/v1`）。
+  - 模型配置由环境动态注入，只接受当前环境允许列表里的模型（测试环境当前注入 `deepseek-v4.1-flash-eco`；
+    允许列表随注入配置）。
   - 全程无人值守，attempt 开始后不人工干预。
   - 不作弊：不预写答案、不放与具体题目有关的提示、不硬编码解题策略；所有解法和结论由 solver
     读题 + 工具执行 + 图上的推理产生。
   - 不攻击平台本身，不跨队共享。
-  - 只共享 Online Environment 和 Challenge Graph；其余文件在各 solver 自己的目录。
+  - 只共享 Online Environment 和 Challenge Graph；其余文件在各 solver 自己的目录；Fact 自包含。
   - 整个项目用 GitHub 管理（代码、文档、CI workflow）。
 
 ---
@@ -47,7 +66,7 @@
                  |  唯一；看清整个 attempt 的状态        |
                  |  决定：开关在线环境、每题几个 solver  |
                  +----+--------------------------+------+
-                      | 启动/停止 solver         | 直接调平台 API 开关在线环境（≤3）
+                      | 启动/停止 solver         | 直接调平台 API 开关在线环境（上限来自配置）
           +-----------v-----------+               |
           |  Solver 进程（多个）   |               |
           |  每题 N 个，抢占式     |               |
@@ -66,10 +85,12 @@
 补充组件：
 
 - **Model Gateway**（Dispatcher 进程内）：本地 OpenAI 兼容端点，solver 的模型请求全部发到这里；
-  Gateway 持有真实模型 key，转发到 `deepseek-v4.1-flash-eco`，统一做并发限制、重试、超时、用量记录。
+  Gateway 持有真实模型 key，转发到环境注入的允许模型，统一做并发限制、重试、超时、用量记录。
   solver 进程拿不到 key。
-- **Platform Adapter**：封装 Cyber Arena 的 solver API（列题、题面/附件、start/close 环境、submit flag）
-  和 attempt access（网络接入）。尝试的创建/「启动接入」/取 Agent 凭据沿用 `browser-use` 文档的流程。
+- **Platform Adapter**：把当前环境的平台 API/接入方式归一化为统一接口（列题、题面/附件、start/close 环境、
+  submit flag、接入配置）；不同环境的端点和鉴权差异都在适配器内处理（见 `docs/environments.md`）。
+- **Resource Probe**：上报当前环境的真实资源（宿主或容器 cgroup 限额），供 Dispatcher 决策。
+- **Environment Profile**：环境档案（注入配置）：启动方式、凭据来源、模型配置、平台限制、资源模式、网络方式等。
 - **Dashboard / Telemetry**：本地看板、运行日志、报告。
 
 ---
@@ -81,16 +102,17 @@
 **职责**
 
 1. 维护整个 attempt 的全局视野：资源、在线环境、每道题的图状态和 solver 情况。
-2. 决定**打开哪些在线环境**（最多 3 个）。
+2. 决定**打开哪些在线环境**（不超过当前环境的并发上限 N，N 来自平台元数据/注入配置）。
 3. 决定**每道题分配几个 solver**（以及总数），最大程度利用内存资源。
 4. 把决定通过程序落到运行时：启动/停止 solver 进程、启动/关闭环境。
 5. 可以写 Hint（例如环境重建提醒、局势摘要）。
 
 **它能看到的信息（每次决策时实时采集）**
 
-- 资源：总内存 / 可用内存、CPU 数、load、当前 solver 进程数及各自 RSS、已用时间 / 剩余时间。
+- 资源（来自 Resource Probe）：总内存 / 可用内存、CPU 数、load、当前 solver 进程数及各自 RSS、
+  已用时间 / 剩余时间。
 - 平台/环境：每个在线题的环境状态（idle/starting/ready/expired）、启动时间、已运行时长、是否接近
-  30 分钟上限、平台冷却情况。
+  环境时长上限（来自平台元数据/配置）、平台冷却情况。
 - 每道题：题号、标题、类别、在线/离线、平台状态（是否已解出/分值）、图状态（是否初始态、facts 数、
   open intents 数（未认领/进行中）、hints 数、最近几条 Fact 摘要）、当前 solver 数、最近活动。
 
@@ -99,17 +121,18 @@
 ```json
 {
   "solvers": {"<challenge_code>": 2, "...": 1},
-  "envs": ["<online_challenge_code>", "...最多 3 个"],
+  "envs": ["<online_challenge_code>", "...不超过并发上限 N"],
   "reason": "一句话理由"
 }
 ```
 
 **程序侧的校验与兜底**
 
-- 只认认识的题号、非负整数；`envs` 只接受在线题且最多 3 个；不合法部分忽略，整份解析失败就沿用上次决定。
+- 只认认识的题号、非负整数；`envs` 只接受在线题且不超过当前环境的并发上限 N；不合法部分忽略，
+  整份解析失败就沿用上次决定。
 - 内存安全阀：可用内存低于留底值时不放新 solver；模型并发由 Gateway 限制。
-- 环境：Dispatcher 直接调平台 API 启动/关闭在线环境（同时最多 3 个）；平台冷却 / 409 / 429 由程序
-  退避重试；单个环境约 30 分钟到期后，如还需要则重新启动。
+- 环境：Dispatcher 直接调平台 API 启动/关闭在线环境（不超过并发上限 N）；平台冷却 / 409 / 429 由程序
+  退避重试；单个环境到达环境时长上限（来自平台元数据/配置）后，如还需要则重新启动。
 - 定时决策间隔默认 60–90 秒；遇到「题解出、环境失败/到期、solver 异常退出」等事件立即重评。
 
 **分派的执行**
@@ -122,7 +145,7 @@
 ### 3.2 Solver（解题者，可多个进程，抢占式）
 
 **形态**：每个 solver 是一个独立进程，有自己的工作目录（`runs/<run>/work/<challenge>/lane-<k>/`），
-使用 `deepseek-v4.1-flash-eco`（经 Model Gateway）和一套工具，循环执行图上的任务。
+使用环境注入的模型（经 Model Gateway；测试环境当前为 `deepseek-v4.1-flash-eco`）和一套工具，循环执行图上的任务。
 
 **确定性任务循环（规则，不看心情）**
 
@@ -173,8 +196,8 @@
 
 - `bash`（后台任务、超时、输出读取、杀进程）——在 solver 自己的工作目录执行。
 - 文件：`read_file`、`write_file`、`edit_file`、`list_dir`。
-- 网络：solver 直接访问在线靶机地址（使用平台 attempt 接入提供的网络方式，如 SOCKS5 代理环境变量）；
-  不经过本地转发端口或额外中间层。
+- 网络：按环境注入的网络接入方式（直连或代理，如代理环境变量）直接访问在线靶机地址；
+  不假设具体网络形态，不经过本地转发端口或额外中间层。
 - 平台：`submit_flag(flag)`（平台校验并返回结果）；读取题面/附件（每个 solver 启动时工作目录里已有
   自己的一份题面与附件副本）。
 - 图：`read_graph`、`hint_add`、任务收尾工具 `conclude` / `release` / `complete` / `declare_intent`。
@@ -191,7 +214,7 @@
 
 - 每个任务有超时（初值：reason 180s、bootstrap 900s、explore 900s、收尾 180s，可调）。
 - 任务超时/模型输出不合法：进入收尾（用同一会话再要一次「只总结已知」），仍失败就 release。
-- 总时间接近 5 小时：停止接新任务，尽量把未结论的工作 conclude 成 Fact。
+- 总时间接近环境给出的 attempt 时长上限：停止接新任务，尽量把未结论的工作 conclude 成 Fact。
 - 被 Dispatcher 收回：当前工具动作结束后退出；持有 Intent 先释放。
 
 ### 3.3 Challenge Graph（持久化图存储）
@@ -229,28 +252,30 @@
 
 ### 3.4 在线环境（由 Dispatcher 直接管理）
 
-- 在线环境由 Dispatcher **直接**通过平台 API 启动和关闭；Dispatcher 是唯一的环境控制者，
-  避免并发抢 3 个槽位。
-- 同时最多 3 个在线环境（平台限制）；记录每个在线题的期望状态与实际状态（idle / starting / ready /
-  expired）、启动时间、已运行时长、最近活动时间。
-- 按 Dispatcher 的 `envs` 决定调和：需要就启动，不需要就关闭；程序保证同时不超过 3 个；
+- 在线环境由 Dispatcher **直接**通过平台 API 启动和关闭；Dispatcher 是唯一的环境控制者，避免并发抢槽位。
+- 并发上限 N、单题环境时长等限制来自平台元数据/注入配置（测试环境当前值见 `docs/environments.md`），
+  不写死；记录每个在线题的期望状态与实际状态（idle / starting / ready / expired）、启动时间、已运行时长、
+  最近活动时间。
+- 按 Dispatcher 的 `envs` 决定调和：需要就启动，不需要就关闭；程序保证同时不超过 N 个；
   启动需要时间（starting → ready），未就绪时下一轮再检查。
-- 单题环境约 30 分钟上限：到期/失效时关闭，如还需要则重新启动；重建后可在该题图上写一条 Hint 提醒
-  solver「环境已重建，靶机状态可能已重置」。
+- 环境到期/失效时关闭，如还需要则重新启动；重建后可在该题图上写一条 Hint 提醒 solver
+  「环境已重建，靶机状态可能已重置」。
 - 需要腾槽位时，优先关闭长时间没有 solver 活动的环境；不按请求热度抢占。
 - 平台冷却 / 409 / 429：程序退避重试，不把瞬时失败当故障。
-- solver 直接访问在线靶机地址（平台提供的接入方式），不经过本地转发端口。
+- solver 按环境注入的网络方式直接访问在线靶机地址，不经过本地转发端口。
 
-### 3.5 平台接入与 Attempt 生命周期
+### 3.5 平台接入与凭据（变量层）
 
-- **创建 attempt**（每个测评一次）：用 Participant API（Bearer `~/.cyber-arena-token`）创建/复用
-  interactive 参赛者 → 创建 attempt（赛前测试配额约 99 次，同比赛同时只能有一个进行中的 attempt）。
-- **启动接入**：用 `browser-use` 在控制台点「启动接入」，约 1 分钟后 `GET /v1/attempts/{id}/access`
-  拿到 SOCKS5 端点/账号（保存到 0600 文件，不进仓库）。
-- **solver token**：控制台「Agent 凭据」里的 `st_...`（0600 保存）。
-- **solver API**：`https://cyber-arena.chaitin.cn/openapi/v1`，解析题单/题面/附件/环境/提交。
-- 所有凭据只放 `/root` 或仓库外的 `secrets/`（`.gitignore`），绝不进 Git。
-- attempt 的接入配置（如 proxy 环境变量）在启动 solver 进程时通过进程环境注入，不写进图或 prompt。
+- 平台接入由 **Platform Adapter** 归一化：列题、读题面/附件、start/close 环境、submit flag、读取结果；
+  核心只依赖统一接口。
+- 环境相关的接入方式、凭据来源、模型配置均为变量，由环境注入/适配器处理：
+  - interactive 测试环境（当前使用）：操作员通过控制台/API 创建 attempt、启动接入、取得 solver token 与网络接入
+    （操作细节见 `browser-use-cyber-arena.md`）；
+  - hosted 正式赛环境：平台部署运行并注入 `BENCHMARK_TOKEN`、solver API 地址、模型配置；容器自动启动，
+    不需要浏览器控制台。
+- 凭据只来自环境注入或环境指定的仓库外来源（不写死路径），绝不进 Git、图、prompt 或日志；
+  attempt 的接入配置在启动 solver 进程时通过进程环境注入。
+- 具体字段和两个环境档案示例见 `docs/environments.md`。
 
 ### 3.6 可观测性
 
@@ -270,7 +295,8 @@
   - `anti-cheat.md` — 作弊定义（预写答案、题目专属提示、硬编码解题过程、预置图数据、绕过校验、作弊式测试、隐藏混淆）；
   - `comment-policy.md` — 注释规范（只写接口用法、少而精简，禁止自我辩解、事故史、无意义注释）；
   - `mistake-ledger.md` — 重复犯错记录（由第 7 节「看报告做运行数据分析」流程维护，是 Agent 5 的输入）。
-- CI 中运行 5 个 LLM 审查 agent（全部阻断；同样只用 `deepseek-v4.1-flash-eco`，key 来自仓库 Secrets）：
+- CI 中运行 5 个 LLM 审查 agent（全部阻断；同样使用当前允许的模型（测试环境为 `deepseek-v4.1-flash-eco`），
+  key 由 CI Secrets 注入）：
   1. **Agent 1 业务测试审查**：对照 `business.md` 检查测试脚本是否按业务设计、有没有测试作弊；
   2. **Agent 2 规则不变量审查**：对照 `rules-invariants.md` 检查整个项目有没有违反比赛规则；
   3. **Agent 3 作弊行为检测**：对照 `anti-cheat.md` 检测硬编码解题思路/过程、提前写好策略等作弊行为；
@@ -288,14 +314,15 @@
 **模块划分（初步，不先定死目录和文件名，实现时按需调整）**
 
 - 图存储与协议（SQLite 持久化 + 本地 HTTP API + 导出）
-- 调度者（状态采集、LLM 决策与校验、分配执行、在线环境控制）
+- 调度者（状态采集、LLM 决策与校验、分配执行、在线环境控制；依赖归一化接口，不感知环境）
 - 解题者（任务循环、bootstrap/reason/explore 任务、工具集、prompt）
-- 平台接入（solver API、attempt 凭据与接入）
+- 变量层：Environment Profile（注入配置）+ Platform Adapter（平台接入归一化）+ Resource Probe（host/cgroup 资源）
 - 模型网关（本地 OpenAI 兼容端点、并发/重试/统计）
 - 运行入口、本地看板、运行前检查
 - 测试、lint 规则与 CI（含 5 个 LLM 审查 agent）
-- 文档：术语表 `glossary.md`、计划 `plan.md`、业务 `business.md`、规则不变量 `rules-invariants.md`、
-  反作弊 `anti-cheat.md`、注释规范 `comment-policy.md`、重复犯错记录 `mistake-ledger.md`
+- 文档：术语表 `glossary.md`、计划 `plan.md`、环境档案 `environments.md`、业务 `business.md`、
+  规则不变量 `rules-invariants.md`、反作弊 `anti-cheat.md`、注释规范 `comment-policy.md`、
+  重复犯错记录 `mistake-ledger.md`
 
 **GitHub 管理方式**
 
@@ -303,29 +330,31 @@
   也可以走分支/PR，合并前必须过 CI。
 - GitHub Actions：`ci.yml`（push / PR 触发）：测试脚本、覆盖率 ≥95%、变异测试、lint 规则、密钥扫描、
   5 个 LLM 审查 agent（详细门禁见第 6 节）；现有 `smoke.yml` 保留；后续需要时可加手动触发的联网 smoke。
-- 仓库 Secrets：配置 `ARENA_MODEL_API_KEY` 供 CI 的 LLM 审查 agent 使用（模型固定为
-  `deepseek-v4.1-flash-eco`）；Secret 不进仓库。CI 的静态/测试门禁不需要 Secret。
+- 仓库 Secrets：注入 CI 的模型配置（如 `ARENA_MODEL_API_KEY`，字段名以配置为准）供 LLM 审查 agent 使用；
+  agent 使用注入的允许模型（测试环境为 `deepseek-v4.1-flash-eco`）；Secret 不进仓库。CI 的静态/测试门禁不需要 Secret。
 - 仓库只放源码、文档、测试和 CI；凭据和运行产物（runs/、数据库、日志）不进仓库（由 `.gitignore` 忽略），
-  本地凭据放 `/root`，attempt 临时凭据放仓库外。
+  凭据来源由环境注入或放仓库外，attempt 临时凭据放仓库外。
 
 ---
 
 ## 5. 开发里程碑
 
-- **M0 文档与 CI 基础（进行中）**：术语表、计划、5 份配套文档（业务、规则不变量、反作弊、注释规范、
-  重复犯错记录模板）、CI 工作流（测试脚本、覆盖率 ≥95%、变异测试、lint 规则、5 个 LLM 审查 agent）、依赖配置。
-- **M1 基础设施**：Graph Store（SQLite + HTTP + 协议语义 + 导出）+ 单测；模型策略；Model Gateway；
-  Platform Adapter（列题/题面/附件/start/close 环境/提交/接入）；Dispatcher 的在线环境控制
-  （3 槽位、30 分钟到期、冷却重试）。
+- **M0 文档与 CI 基础（进行中）**：术语表、计划、环境档案 `environments.md`、5 份配套文档（业务、规则不变量、
+  反作弊、注释规范、重复犯错记录模板）、CI 工作流（测试脚本、覆盖率 ≥95%、变异测试、lint 规则、
+  5 个 LLM 审查 agent）、依赖配置。
+- **M1 基础设施**：Graph Store（SQLite + HTTP + 协议语义 + 导出）+ 单测；Config/模型策略（注入、允许列表）；
+  Model Gateway；变量层：Environment Profile、Platform Adapter（列题/题面/附件/start/close 环境/提交/接入）、
+  Resource Probe（host/cgroup）；Dispatcher 的在线环境控制（并发上限/环境时长来自平台元数据或配置、冷却重试）。
 - **M2 Solver**：任务循环（bootstrap/reason/explore）、heartbeat 续约、收尾/release、工具集（bash/文件/
   网络/平台/图）、工作目录与题面附件副本；mock 模型下的端到端测试。
 - **M3 Dispatcher + 运行入口**：状态采集、LLM 调度提示与校验、分配执行（起停 solver 进程）、
-  在线环境调和、runlog/dashboard/report；运行入口和运行前检查。
-- **M4 首次联调**：用真实平台做一次短程测评（例如跑 20–40 分钟后结束），验证接入、环境、
+  在线环境调和、runlog/dashboard/report；运行入口和运行前检查（含配置注入校验）。
+- **M4 首次联调**：用当前测试环境做一次短程测评（例如跑 20–40 分钟后结束），验证接入、环境、
   图协议、调度、看板、报告全链路；修问题。
-- **M5 完整测评与迭代**：5 小时完整跑一次赛前测试 → 运行数据分析 → 修复 + 补测试 → 再跑；
-  持续优化调度和解题效果（目标 10/10）。
-- **M6 正式赛准备**：演练检查清单（凭据、attempt 流程、时间窗口、回退方案）、最终代码冻结与 tag。
+- **M5 完整测评与迭代**：按环境配置的完整时长跑一次赛前测试（当前约 5 小时）→ 运行数据分析 → 修复 + 补测试 →
+  再跑；持续优化调度和解题效果（测试环境目标尽全解，正式赛以平台题集为准）。
+- **M6 正式赛准备**：演练 hosted 档案启动流程（平台注入配置、容器自动启动、cgroup 资源读取）、
+  检查清单（凭据、attempt 流程、时间窗口、回退方案）、最终代码冻结与 tag。
 
 ---
 
@@ -350,12 +379,13 @@
 | Agent | 依据文档 | 检查内容 |
 |---|---|---|
 | Agent 1 业务测试审查 | `docs/business.md` | 测试脚本是否按业务设计；有无测试作弊（空测试/假断言/mock 掉核心逻辑/skip/硬编码期望/覆盖率造假） |
-| Agent 2 规则不变量审查 | `docs/rules-invariants.md` | 整个项目是否违反比赛规则不变量（模型锁定、不攻击平台、凭据安全、只共享指定对象等） |
+| Agent 2 规则不变量审查 | `docs/rules-invariants.md`（+ `docs/environments.md`） | 整个项目是否违反比赛规则不变量（模型策略、不攻击平台、凭据安全、只共享指定对象、环境无关等） |
 | Agent 3 作弊行为检测 | `docs/anti-cheat.md` | 有无作弊：硬编码整个解题思路/过程、提前写好策略/答案/题目提示、预置图数据、绕过平台校验等 |
 | Agent 4 注释审查 | `docs/comment-policy.md` | 自我辩解的补丁注释、事故史注释、大量无意义注释；注释是否只写接口用法、少而精简 |
 | Agent 5 Lint 补齐 | `docs/mistake-ledger.md` | 每条重复犯错是否已有对应 lint 规则 + 测试；缺失时给出应补的规则并阻断 |
 
-- 5 个 agent 也都只用 `deepseek-v4.1-flash-eco`；CI 通过仓库 Secrets 提供 `ARENA_MODEL_API_KEY`，不进仓库。
+- 5 个 agent 使用注入的允许模型（测试环境为 `deepseek-v4.1-flash-eco`）；CI 通过仓库 Secrets 注入模型配置
+  （如 `ARENA_MODEL_API_KEY`，字段名以配置为准），不进仓库。
 - 每个 agent 输出严格 JSON：`{"pass": bool, "violations": [{"file", "line", "rule", "evidence", "suggestion"}]}`；
   只要 `pass=false` 或存在 high/medium 违规即阻断 CI。
 - 审查范围：本次变更 diff + 相关上下文；Agent 2/3 对全项目关键文件复查。
@@ -370,8 +400,11 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
 2. **防重复犯错**：每条来自 `docs/mistake-ledger.md` 的可静态检测问题模式 → 一条独立规则（编号 `L-xxx`），
    配正/反例测试；Agent 5 检查覆盖，缺失即阻断。
 3. **限制检测**：
-   - 模型锁定：只允许 `deepseek-v4.1-flash-eco` 与允许的端点；禁止其他模型/provider/中转字面量；
-     禁止 fallback 切换；模型策略不可被环境变量/配置覆盖（启动校验 + 单测）。
+   - 模型策略：模型由环境注入；核心代码禁止写死模型名/端点与 provider；只允许当前允许列表
+     （测试环境为 `deepseek-v4.1-flash-eco`）；禁止 fallback/未允许模型；注入配置非法时拒绝启动
+     （启动校验 + 单测）。
+   - 环境无关：核心代码禁止硬编码 API 端点、凭据路径、平台限制数值（题数/并发上限/时长）、
+     资源测量方式、网络形态；环境相关值必须来自注入配置/适配器（与 INV-13 配合）。
    - 禁止凭据出现在日志/输出/代码中；禁止题目专属常量与答案形态（与 Agent 3 配合）。
    - 测试代码禁止真实联网。
 4. **反屎山代码**：函数长度、圈复杂度、嵌套深度、参数个数上限；文件/模块行数上限；重复代码检测；
@@ -416,22 +449,22 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
 - 状态采集：内存（总/可用）、CPU、load、solver 进程数与 RSS、剩余时间、每题图摘要（是否初始态、
   facts、未认领/进行中 intent、hints、最近 Fact）齐全。
 - 调度输入渲染：包含全部字段；prompt 模板占位符齐全。
-- 输出解析与校验：未知题号忽略、负数/非整数/bool 忽略、envs 超 3 或非在线题被裁剪/拒绝、
+- 输出解析与校验：未知题号忽略、负数/非整数/bool 忽略、envs 超过注入的并发上限 N 或非在线题被裁剪/拒绝、
   缺失题号按规则处理、非法 JSON/缺字段 → 沿用上次决定并记录。
 - 分配执行：want>have 补开正确数量的 solver 进程；want<have 发停止信号；解出题全部停止；
   不重复启动已有进程；进程异常退出后能补开。
 - 内存安全阀：可用内存低于留底值时不放新 solver。
-- 在线环境控制：同时 ≤3 个；start/close 调用正确；30 分钟到期处理；冷却/409/429 退避重试；
-  满员时等待或按决定关闭空闲环境。
+- 在线环境控制：同时不超过注入的并发上限 N；start/close 调用正确；按注入的环境时长处理到期；
+  冷却/409/429 退避重试；满员时等待或按决定关闭空闲环境。
 
 **E. 模型网关（单元/集成测试）**
-- 只允许 `deepseek-v4.1-flash-eco`：其他模型名被拒绝（配置/策略检查）。
+- 模型允许列表：允许列表外的模型名被拒绝（测试环境允许列表为 `deepseek-v4.1-flash-eco`）。
 - 转发、并发上限（超出排队）、超时、429/5xx 重试与退避、用量与错误记录。
 - solver 拿不到真实 key（环境检查）。
 
 **F. 平台适配（单元测试，mock HTTP）**
 - 列题解析；题面/附件列表与下载（含 302 跟随、字节数校验）；start/close 环境；submit_flag 响应映射；
-  attempt access（SOCKS5 配置）解析。
+  环境接入/网络配置解析（按环境档案/适配器）。
 - 错误分类：401/404/409/429/5xx 的处理方式。
 
 **G. 集成 / 端到端（mock 平台 + mock 模型，离线）**
@@ -445,7 +478,7 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
 - 双题 mini run（一个在线一个离线）全流程跑通并写报告。
 
 **H. 运行前检查（脚本测试）**
-- 模型名不是 `deepseek-v4.1-flash-eco` → 拒绝运行。
+- 模型不在当前允许列表（测试环境为 `deepseek-v4.1-flash-eco`）→ 拒绝运行。
 - 凭据缺失/不可读 → 明确报错且不打印 token。
 - 端点不可达、内存不足 → 阻止启动并说明原因。
 
@@ -454,34 +487,55 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
 - 核心行为相关的变异必须被测试杀死；变异分数达到门槛；
 - 等价变异需显式豁免并记录原因，不允许静默忽略。
 
+**J. 环境变量与适配器（单元 + 集成）**
+- 两套环境档案（`local-interactive`、`hosted`）使用同一核心逻辑：注入配置 → 归一化接口 → 相同调度/解题行为。
+- 配置校验：缺少必要注入项、模型不在允许列表 → 拒绝启动；不打印凭据。
+- PlatformAdapter：mock 下的列题/题面附件/环境开关/提交归一化；API 字段/路径差异只影响适配器。
+- ResourceProbe：host 与 cgroup 两种模式读取内存/CPU/load 正确（mock cgroup 文件）。
+- 核心代码不得出现环境特定字面量（由 lint 检查）。
+- hosted 档案端到端：不依赖 browser-use/access 文件/participant API，从注入环境自动启动。
+
 ### 6.4 本地运行门禁（非 CI）
 
-- 每次真实测评前：运行前检查通过（模型策略、凭据、端点、内存/进程、时间窗口）；
+- 每次真实测评前：运行前检查通过（注入配置校验、模型策略、凭据、端点、内存/进程、时间窗口）；
   CI（含 5 个 LLM 审查 agent、lint、测试、覆盖率、变异测试）已通过。
 - 每次测评后：产出运行报告（解出情况、平台校验、耗时、统计），固定做运行数据分析 → 修复 →
   补测试 / 补 lint 规则 → 更新 `docs/mistake-ledger.md` → 下一轮。
 
 ---
 
-## 7. 一次测评的运行流程（操作手册梗概）
+## 7. 一次测评的运行流程（通用核心流程 + 环境变量初始化）
 
-1. 运行前检查：环境与凭据（模型仅 `deepseek-v4.1-flash-eco`）；CI（测试、覆盖率、变异测试、lint 规则、
-   5 个 LLM 审查 agent）通过。
-2. 创建/启动 attempt（API + browser-use「启动接入」），拿 access 与 solver token 保存到 0600 文件。
-3. 启动运行入口（可指定运行时长）：
-   - 起 Graph Store、Model Gateway；
-   - 拉取 10 题题面/附件 → 为每题建 Project（origin/goal）；
-   - Dispatcher 首次决策 → 启动 solvers，并直接开关在线环境；
+**通用核心流程（不随环境变化）**
+
+1. 加载环境注入/配置（EnvConfig：凭据来源、模型配置与允许列表、solver API、平台限制、资源探测方式、
+   网络方式、运行形态）；运行前检查 + 配置校验；确认 CI（测试、覆盖率、变异测试、lint 规则、
+   5 个 LLM 审查 agent）已通过。
+2. 根据当前环境档案初始化平台接入（Platform Adapter）：
+   - `local-interactive`（测试）：操作员按 `browser-use-cyber-arena.md` 创建/启动 attempt、启动接入，
+     把 solver token、网络接入等注入运行环境（详细步骤只属于该档案）；
+   - `hosted`（正式赛）：平台部署运行并自动注入 `BENCHMARK_TOKEN`、solver API 地址、模型配置，
+     容器 entrypoint 直接启动，无浏览器/participant 步骤。
+3. 启动运行入口：
+   - 起 Graph Store、Model Gateway（用注入的模型配置和允许列表）；
+   - 从平台接口拉取当前环境的题目与题面/附件 → 为每题建 Project（origin/goal）；
+   - Dispatcher 首次决策 → 启动 solvers，并直接开关在线环境（上限/时长来自平台元数据或注入配置）；
    - 打开看板观察（只读，不干预）。
-4. 到时间或全部完成：收尾、汇总平台结果、写报告。
+4. 到达环境给定的时间上限或全部完成：收尾、汇总平台结果、写报告。
 5. 看报告做运行数据分析：问题清单 → 修复 → 补测试 / 补 lint 规则 → 更新 `docs/mistake-ledger.md`
    （重复犯错记录，Agent 5 的依据）→ 下一轮；CI 中 5 个 LLM 审查 agent 的结论同步修复。
+
+**换环境**：只需切换 Environment Profile（注入配置），必要时切换 Platform Adapter / Resource Probe；
+核心流程（本节的通用部分）不需要改动。两个档案示例见 `docs/environments.md`。
 
 ---
 
 ## 8. 验收指标
 
-- **结果指标**：赛前测试解出题数 / 10；平台确认的 flag 数；越接近 10/10 越好。
+- **结果指标**：解出题数 / 当前环境总题数（测试环境当前为 10 题；正式赛以平台为准）；平台确认的 flag 数；
+  越接近全解越好。
+- **换环境适配**：`local-interactive` 与 `hosted` 两套档案在 CI 都通过；换环境只改注入配置/适配器，
+  核心代码无改动。
 - **过程指标**：
   - 调度：Dispatcher 决定是否被正确执行；环境槽位利用率；无频繁换位/长时间空闲；
     内存利用率和 solver 数量是否随资源变化合理调整。
@@ -497,11 +551,12 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
 
 | 风险 | 应对 |
 |---|---|
-| 模型能力/速度不足（eco） | 多 solver 并行同一题 + 图协作；Hint 摘要；Dispatcher 动态加人；时间预算管理 |
-| 在线环境 30 分钟到期 / 槽位争抢 | Dispatcher 直接管理（唯一控制者）；到期重建并写 Hint 提醒；空闲才回收；优先把 solver 分给有环境的在线题 |
-| 内存不够 / 起太多 solver | Dispatcher 看实测内存决定；安全留底；Gateway 控并发；solver 可优雅停止 |
+| 模型能力/速度不足 | 多 solver 并行同一题 + 图协作；Hint 摘要；Dispatcher 动态加人；时间预算管理 |
+| 在线环境到期 / 槽位争抢 | Dispatcher 直接管理（唯一控制者）；到期重建并写 Hint 提醒；空闲才回收；优先把 solver 分给有环境的在线题（时长/并发上限来自平台元数据/配置） |
+| 内存不够 / 起太多 solver | Dispatcher 看实测内存决定（资源来自 Resource Probe，支持 host/cgroup）；安全留底；Gateway 控并发；solver 可优雅停止 |
 | 图/上下文越来越大 | Fact 只写提炼结论；Hint 写局势摘要；整图读取但保持轻量 |
 | 模型接口不稳定/限流 | Gateway 重试、超时、退避；记录错误；Dispatcher 降低并发 |
 | 题目附件含恶意二进制 | solver 在独立工作目录运行；可选 Docker 隔离运行；资源限制 |
-| attempt 配额/冷却/网络问题 | setup 流程处理冷却重试；运行前检查；避免反复重开 attempt |
+| 环境接入/配额/冷却/网络问题 | Platform Adapter 处理接入差异与冷却重试；运行前检查；避免反复重开 attempt |
+| 换环境（测试 → 正式赛）出现差异 | 变量层隔离：只改注入配置/适配器/资源探针；核心不动；CI 用两套档案覆盖 |
 | GitHub 连接慢/DNS 异常 | 本机 `/etc/hosts` 已指向可用 GitHub IP；推送失败可重试或改用 API |

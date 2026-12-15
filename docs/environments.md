@@ -1,0 +1,114 @@
+# 环境与变量（Environment Profiles & Injection）
+
+本文件定义「不变量核心」之外的变量层：不同环境之间换什么、怎么注入、适配器接口是什么。
+不变量（目标、规则、架构、图协议、质量流程）见 `docs/business.md`、`docs/rules-invariants.md`、`docs/plan.md`。
+
+**原则**：核心代码不写死任何环境特定值；所有环境差异通过 **Environment Profile（注入配置）+
+Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配器，不改核心逻辑。
+
+## 1. 不变量 vs 变量
+
+- **不变量**：Dispatcher/Solver 架构与任务循环、Challenge Graph 协议、Model Gateway、工具语义、
+  模型策略执行机制、规则红线、CI/文档/质量流程。
+- **变量**：凭据与配置来源、模型名/端点/key、平台 API 端点与协议细节、平台限制与配额、
+  资源限制与测量方式、网络/目标访问方式、题集数据、启动方式/运行形态、时间窗口、测试环境操作步骤。
+- **运行期状态**（图内容、solver 进程、环境开关、调度决定）是核心在给定变量下运行产生的结果，
+  不属于变量层。
+
+## 2. 归一化接口
+
+### 2.1 EnvConfig（环境注入 / 配置文件）
+
+| 字段 | 含义 | 示例（测试档案） |
+|---|---|---|
+| `run_mode` | 运行形态：`local-interactive` 或 `hosted` | `local-interactive` |
+| `solver_api_base` | solver API 的 base URL | 平台提供的 openapi 地址 |
+| `solver_token` / `token_source` | solver token 或其来源（环境变量/文件路径） | 环境变量或仓库外文件 |
+| `platform_adapter` | 适配器类型/能力（或自动探测） | interactive / hosted |
+| `access_mode` | 目标网络访问方式（直连、代理环境变量等） | 代理（由 attempt access 生成） |
+| `model_name` / `model_base_url` | 模型配置 | `deepseek-v4.1-flash-eco` + 对应端点 |
+| `model_api_key` / 来源 | 模型 key 或其来源 | 环境变量或仓库外文件 |
+| `allowed_models` | 当前环境允许的模型列表（策略校验用） | `["deepseek-v4.1-flash-eco"]` |
+| `limits` | 在线环境并发上限、环境时长、attempt 时长、配额等（优先读平台元数据，配置兜底） | 见环境档案 |
+| `resource_probe` | 资源测量方式：`host` 或 `cgroup` | `host`（容器里为 `cgroup`） |
+| `runs_dir` 等 | 运行产物目录、看板端口等 | 本地路径（可配置） |
+
+所有字段从环境变量/配置文件/平台注入读取，核心代码不出现具体取值。
+
+### 2.2 PlatformAdapter（统一语义接口）
+
+适配器把不同环境的平台 API/接入方式归一化为统一接口，核心只调用它：
+
+- `list_challenges()`：返回题目元数据（题号、标题、类别、在线/离线、分值、flag 模式、目标地址等）；
+- 题面/附件：列出并下载附件；
+- `start_env(code)` / `close_env(code)`：启动/关闭在线环境；
+- `submit_flag(code, flag)`：提交并返回平台校验结果；
+- 环境/attempt 元数据（如限制、剩余时间）。
+
+平台 API 的 base URL、路径、字段、鉴权、interactive 与 hosted 的差异都在适配器里处理。
+
+### 2.3 ResourceProbe（资源探针）
+
+- 返回总内存、可用内存、CPU 数、load、磁盘等。
+- `host` 模式：读主机 / 进程信息；
+- `cgroup` 模式：读容器限额（cgroup v2 `memory.max`/`memory.current`/`cpu.max` 等，v1 兼容）。
+- Dispatcher 只使用归一化结果，不依赖具体模式。
+
+### 2.4 AccessProvider（网络接入）
+
+- 目标访问配置由环境注入（例如直连，或设置代理环境变量）。
+- Solver 直接访问在线靶机地址；不假设具体网络形态，不做本地转发/中间层。
+
+## 3. 变量清单（环境提供）
+
+| 变量类别 | 内容 | 注入方式 |
+|---|---|---|
+| 凭据与配置来源 | participant token、solver token、access 信息、模型 key 等 | 环境变量 / 平台注入 / 仓库外文件（路径由环境给出） |
+| 模型 | 模型名、base URL、协议、key、允许列表 | 环境注入 / 平台 runtime config |
+| 平台端点与协议 | solver API base URL、字段、鉴权、能力差异 | Platform Adapter 内部处理 |
+| 平台限制与配额 | 在线环境并发上限、环境时长、attempt 时长、attempt 配额 | 平台元数据/接口，配置兜底 |
+| 资源限制与测量 | 主机或 cgroup 的内存/CPU/磁盘限额 | ResourceProbe 模式 |
+| 网络/目标访问 | 直连/代理；目标地址；出网白名单 | 环境变量 / 平台 |
+| 题集数据 | 题号、题面、附件、在线/离线、flag（静态或按 attempt 生成） | 平台 API |
+| 启动方式与运行形态 | local-interactive（操作员步骤）或 hosted（平台自动启动） | 启动命令 / 平台注入 |
+| 时间窗口 | attempt 可用时间与剩余时间 | 平台/调度 |
+| 测试环境操作步骤 | 浏览器控制台建 attempt、启动接入、取 Agent 凭据等 | 仅 interactive 测试档案使用 |
+
+## 4. 两个环境档案（示例；具体数值以平台元数据/注入配置为准）
+
+### 4.1 赛前测试（当前使用：local-interactive）
+
+- **运行形态**：本机运行；操作员通过浏览器控制台/API 创建 attempt、启动接入、取得 solver token 与网络接入
+  （具体步骤见 `browser-use-cyber-arena.md`）。
+- **凭据与配置**：平台 participant token、solver token、access 信息、模型 key 保存在仓库外（如 `/root` 文件），
+  由启动脚本读取后注入进程环境。
+- **平台接入**：participant API 创建 attempt；access 接口给出网络接入（例如 SOCKS5 代理）；
+  adapter 把这些转换成 `access_mode` 与 solver API 配置。
+- **模型**：注入 `deepseek-v4.1-flash-eco` 及对应端点；允许列表为它。
+- **限制（平台元数据当前值）**：题目约 10 道、在线环境并发 3 个、单题环境约 30 分钟、attempt 约 5 小时、可重复发起。
+- **资源**：本机可用内存/CPU（或可选容器限额）。
+
+### 4.2 正式赛（hosted_agent 托管；以平台实际元数据为准）
+
+- **运行形态**：平台部署我们的镜像/运行时；容器 entrypoint 自动启动，无需浏览器控制台、不调用 participant API。
+- **凭据与配置**：平台注入（如 `BENCHMARK_TOKEN`、solver API 地址、模型配置通过 runtime config / 环境变量注入）。
+- **平台接入**：平台托管网络；出网受平台白名单限制（模型端点 + 平台域名）。
+- **模型**：按平台注入的配置，且必须在当前规则允许列表内。
+- **限制**：题数、在线环境并发、环境时长、attempt 时长、attempt 配额（如 1 次）均以平台元数据为准。
+- **资源**：容器 cgroup 限额；ResourceProbe 使用 cgroup 模式。
+
+## 5. 换环境步骤（最少改动）
+
+1. 提供新的环境注入/配置（凭据、solver API、模型、限制、资源探测方式、网络、运行形态）；
+2. 如新平台接入形态不同：选择/实现对应 PlatformAdapter（只改适配层）；
+3. 运行前检查（preflight）：校验注入配置（必要字段齐全、模型在允许列表、端点可达）；
+4. 启动同一个运行入口，核心无需修改；
+5. 不修改不变量相关文档/规则。
+
+## 6. 硬性要求
+
+- 核心模块不得硬编码：API 端点、凭据路径、模型名（模型名来自注入配置）、限制数值、题数、资源测量方式、
+  网络形态、启动方式等环境特定字面量；CI lint 规则检查。
+- CI 用 mock 平台/mock 模型覆盖两套环境档案：`local-interactive` 与 `hosted`
+  （hosted 档案不依赖 browser-use / access 文件 / participant API，自动从注入环境启动）；
+  ResourceProbe 的 host/cgroup 两种模式都有测试。
