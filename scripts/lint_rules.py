@@ -155,13 +155,32 @@ def _lint_regression_rules(relpath: str, text: str, lines: list[str]) -> list[di
             violations.append(
                 _violation(relpath, line, "L014-solver-home-isolation", "runner must not pass shared HOME/TMPDIR")
             )
-    if relpath == "arena/dispatcher/allocator.py" and ('env["HOME"]' not in text or 'env["TMPDIR"]' not in text):
+    if relpath == "arena/dispatcher/allocator.py":
+        if 'env["HOME"]' not in text or 'env["TMPDIR"]' not in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L014-solver-home-isolation",
+                    "allocator must set isolated HOME and TMPDIR per solver",
+                )
+            )
+        if "self.config.solver_uid + offset" not in text or "_isolate_workdir" not in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L018-runner-secret-scrub",
+                    "allocator must assign per-solver uid offsets and isolate workdir ownership",
+                )
+            )
+    if relpath == "arena/config.py" and '_required_int(env, "ARENA_SOLVER_UID")' not in text:
         violations.append(
             _violation(
                 relpath,
                 1,
-                "L014-solver-home-isolation",
-                "allocator must set isolated HOME and TMPDIR per solver",
+                "L018-runner-secret-scrub",
+                "ARENA_SOLVER_UID must be a required injected configuration value",
             )
         )
     return violations

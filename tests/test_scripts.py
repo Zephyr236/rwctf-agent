@@ -394,7 +394,10 @@ def test_lint_source_new_regression_rules() -> None:
     assert "L011-memory-gate-double-count" in {
         item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_gate)
     }
-    good_gate = 'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nrequired = reserve + self._per_solver_mb()\n'
+    good_gate = (
+        'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nuid = self.config.solver_uid + offset\n'
+        "_isolate_workdir(...)\nrequired = reserve + self._per_solver_mb()\n"
+    )
     assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_gate) == []
     bad_server = "class H:\n    def send(self):\n        self.wfile.write(b'x')\n"
     assert "L012-broken-pipe" in {item["rule"] for item in lint_rules.lint_source("arena/graph/server.py", bad_server)}
@@ -419,7 +422,10 @@ def test_lint_source_solver_home_isolation_rule() -> None:
     assert "L014-solver-home-isolation" in {
         item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_alloc)
     }
-    good_alloc = 'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\n'
+    good_alloc = (
+        'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nuid = self.config.solver_uid + offset\n'
+        "_isolate_workdir(...)\n"
+    )
     assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_alloc) == []
 
 
@@ -433,14 +439,18 @@ def test_lint_source_more_regression_rules() -> None:
     assert "L016-model-concurrency-env" in {
         item["rule"] for item in lint_rules.lint_source("arena/config.py", "max_concurrency = 8\n")
     }
-    good_cfg = 'x = "ARENA_MODEL_MAX_CONCURRENCY"\ny = "ARENA_MODEL_INITIAL_CONCURRENCY"\n'
+    good_cfg = (
+        'x = "ARENA_MODEL_MAX_CONCURRENCY"\ny = "ARENA_MODEL_INITIAL_CONCURRENCY"\n'
+        '_required_int(env, "ARENA_SOLVER_UID")\n'
+    )
     assert lint_rules.lint_source("arena/config.py", good_cfg) == []
     bad_iter = "for handle in self.active.values():\n    pass\n"
     assert "L017-dict-iteration-snapshot" in {
         item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_iter)
     }
     good_iter = (
-        'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nfor handle in list(self.active.values()):\n    pass\n'
+        'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nuid = self.config.solver_uid + offset\n'
+        "_isolate_workdir(...)\nfor handle in list(self.active.values()):\n    pass\n"
     )
     assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_iter) == []
 
@@ -453,8 +463,28 @@ def test_lint_source_secret_scrub_and_initial_concurrency_rules() -> None:
     good_runner = 'BASE_ENV_KEYS = ("PATH",)\ndef _scrub_runtime_secrets():\n    pass\nARENA_SOLVER_TOKEN = 1\n'
     rules = {item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)}
     assert "L018-runner-secret-scrub" not in rules
+    bad_alloc = 'env["HOME"] = "x"\nenv["TMPDIR"] = "y"\n'
+    assert "L018-runner-secret-scrub" in {
+        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_alloc)
+    }
+    good_alloc = (
+        'env["HOME"] = "x"\nenv["TMPDIR"] = "y"\nuid = self.config.solver_uid + offset\n_isolate_workdir(...)\n'
+    )
+    assert "L018-runner-secret-scrub" not in {
+        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", good_alloc)
+    }
+    assert "L018-runner-secret-scrub" in {
+        item["rule"] for item in lint_rules.lint_source("arena/config.py", "solver_uid = 1\n")
+    }
+    good_cfg2 = '_required_int(env, "ARENA_SOLVER_UID")\n'
+    assert "L018-runner-secret-scrub" not in {
+        item["rule"] for item in lint_rules.lint_source("arena/config.py", good_cfg2)
+    }
     bad_cfg = 'x = "ARENA_MODEL_MAX_CONCURRENCY"\n'
     rules = {item["rule"] for item in lint_rules.lint_source("arena/config.py", bad_cfg)}
     assert "L019-model-initial-concurrency-env" in rules
-    good_cfg = 'x = "ARENA_MODEL_MAX_CONCURRENCY"\ny = "ARENA_MODEL_INITIAL_CONCURRENCY"\n'
+    good_cfg = (
+        'x = "ARENA_MODEL_MAX_CONCURRENCY"\ny = "ARENA_MODEL_INITIAL_CONCURRENCY"\n'
+        '_required_int(env, "ARENA_SOLVER_UID")\n'
+    )
     assert lint_rules.lint_source("arena/config.py", good_cfg) == []
