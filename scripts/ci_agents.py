@@ -196,10 +196,25 @@ def call_model(
     last_error = ""
     for attempt in range(max_retries + 1):
         payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "rwctf-agent-ci/1.0",
+        }
+        raw_headers = os.environ.get("ARENA_MODEL_EXTRA_HEADERS", "").strip()
+        if raw_headers:
+            try:
+                extra = json.loads(raw_headers)
+            except json.JSONDecodeError:
+                extra = {}
+            if isinstance(extra, dict):
+                for key, value in extra.items():
+                    if isinstance(key, str) and isinstance(value, str) and key.strip():
+                        headers[key.strip()] = value
         request = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:
