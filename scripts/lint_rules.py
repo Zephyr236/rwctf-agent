@@ -257,13 +257,15 @@ def _lint_ctr5_rules(relpath: str, text: str) -> list[dict[str, Any]]:
                 "reason prompt must use a truncated compact graph summary",
             )
         )
-    if relpath == "arena/dispatcher/loop.py" and ("_sticky_envs" not in text or "_safe_hint" in text):
+    if relpath == "arena/dispatcher/loop.py" and (
+        "_sticky_envs" not in text or "_safe_hint" in text or "has_worker" not in text
+    ):
         violations.append(
             _violation(
                 relpath,
                 1,
                 "L026-sticky-env-protection",
-                "dispatcher must protect active environment assignments",
+                "dispatcher must protect active environment assignments only when a solver is assigned",
             )
         )
 

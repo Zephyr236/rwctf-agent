@@ -71,6 +71,7 @@ class FakePlatform:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
         self.fail = False
+        self.completed = True
 
     def submit_flag(self, code: str, flag: str) -> SubmitResult:
         self.calls.append((code, flag))
@@ -79,7 +80,7 @@ class FakePlatform:
         return SubmitResult(correct=False, message="wrong", total_flag_count=1)
 
     def challenge_completed(self, code: str) -> bool:
-        return True
+        return self.completed
 
 
 @pytest.fixture()

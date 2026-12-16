@@ -413,7 +413,8 @@ def test_lint_source_new_regression_rules() -> None:
         item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", bad_loop)
     }
     good_loop = (
-        'log("dispatcher unexpected error: boom")\nevent("x", {"traceback": tb})\ndef _sticky_envs(self): pass\n'
+        'log("dispatcher unexpected error: boom")\nevent("x", {"traceback": tb})\n'
+        "def _sticky_envs(self): pass\nhas_worker = 1\n"
     )
     assert lint_rules.lint_source("arena/dispatcher/loop.py", good_loop) == []
 
@@ -538,5 +539,6 @@ def test_lint_source_ctr5_new_rules() -> None:
         item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", "def tick(self): pass\n")
     }
     assert "L026-sticky-env-protection" not in {
-        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", "def _sticky_envs(self): pass\n")
+        item["rule"]
+        for item in lint_rules.lint_source("arena/dispatcher/loop.py", "def _sticky_envs(self): pass\nhas_worker = 1\n")
     }

@@ -197,6 +197,8 @@ def test_env_controller_unexpected_state_guard() -> None:
     controller.reconcile(["a"])
     controller._states["a"].status = "idle"
     controller._do_start("a")
+    # 平台启动已发出但状态不是 starting 时，必须立刻补关平台环境，且不得标记为 ready。
+    assert platform.closes == ["a"]
     assert controller.state_view()["a"]["status"] == "idle"
 
 
