@@ -37,7 +37,7 @@ COMMON_TOOLS = (
 FINAL_TOOLS = {
     "bootstrap": ("conclude_fact", "release_intent"),
     "explore": ("conclude_fact", "release_intent"),
-    "reason": ("complete_project", "declare_intent", "noop"),
+    "reason": ("complete_project", "declare_intent", "declare_intents", "noop"),
 }
 
 
@@ -155,6 +155,24 @@ def tool_schemas(task_kind: str) -> list[dict[str, Any]]:
                     "description": {"type": "string"},
                 },
                 ["from_facts", "description"],
+            ),
+            _fn(
+                "declare_intents",
+                "Declare multiple independent exploration Intents in one call so several solvers can work in parallel.",
+                {
+                    "intents": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "from_facts": {"type": "array", "items": {"type": "string"}},
+                                "description": {"type": "string"},
+                            },
+                            "required": ["from_facts", "description"],
+                        },
+                    }
+                },
+                ["intents"],
             ),
             _fn("noop", "End the reason task without changing the graph."),
         ]
@@ -434,20 +452,25 @@ class SolverTools:
         return json.dumps(hint, ensure_ascii=False)
 
     def _tool_submit_flag(self, flag: str) -> str:
-        """经本地平台代理提交 flag；遇 not_started 会补调一次 start 后重试，返回校验结果 JSON。"""
+        """经本地平台代理提交 flag 并返回校验结果 JSON；不自动启动环境（环境由 Dispatcher 控制）。"""
         if not isinstance(flag, str) or not flag.strip():
             raise ToolError("flag must be a non-empty string")
         if self.platform is None:
             raise ToolError("platform submit is not configured")
-        try:
-            result = self.platform.submit_flag(self.challenge, flag.strip())
-        except PlatformError as exc:
-            text = str(exc).lower()
-            if "not_started" not in text:
-                raise
-            self.platform.start_env(self.challenge)
-            result = self.platform.submit_flag(self.challenge, flag.strip())
+        result = self.platform.submit_flag(self.challenge, flag.strip())
         return json.dumps(result.to_dict(), ensure_ascii=False)
+
+    def _require_platform_completed(self) -> None:
+        """完成项目前必须得到平台确认（is_completed），防止未拿到 flag 就误标完成。"""
+        checker = getattr(self.platform, "challenge_completed", None)
+        if not callable(checker):
+            raise ToolError("platform completion check is not configured")
+        try:
+            completed = bool(checker(self.challenge))
+        except PlatformError as exc:
+            raise ToolError(f"platform completion check failed: {exc}") from exc
+        if not completed:
+            raise ToolError("platform has not confirmed this challenge is completed; submit the correct flag first")
 
     def _require_final(self, expected: str) -> None:
         if self.final_action is not None:
@@ -472,6 +495,8 @@ class SolverTools:
                 raise ToolError("complete_description is required when complete_from is set")
         if self.intent_id is None:  # pragma: no cover - holders always pass an intent id
             raise ToolError("no intent is held")
+        if complete_from is not None:
+            self._require_platform_completed()
         concluded = self.graph.conclude_intent(self.challenge, self.intent_id, self.worker_id, description.strip())
         completion = None
         if complete_from is not None:
@@ -499,12 +524,13 @@ class SolverTools:
         return json.dumps(self.final_result, ensure_ascii=False)
 
     def _tool_complete_project(self, from_facts: list[str], description: str) -> str:
-        """reason 收尾：基于已有 Fact 写入指向 goal 的完成边并完成项目。"""
+        """reason 收尾：基于已有 Fact 写入指向 goal 的完成边并完成项目；须平台确认完成。"""
         self._require_final("reason")
         if not isinstance(from_facts, list) or not from_facts:
             raise ToolError("from_facts must be a non-empty list")
         if not isinstance(description, str) or not description.strip():
             raise ToolError("description must be a non-empty string")
+        self._require_platform_completed()
         result = self.graph.complete_project(self.challenge, from_facts, description.strip(), self.worker_id)
         self.final_action = "complete"
         self.final_result = result
@@ -523,6 +549,30 @@ class SolverTools:
         self.final_action = "declare"
         self.final_result = result
         return json.dumps(result, ensure_ascii=False)
+
+    def _tool_declare_intents(self, intents: list[dict[str, Any]]) -> str:
+        """reason 收尾：一次声明多条彼此独立的 Intent，让多个 solver 可并行认领。"""
+        self._require_final("reason")
+        if not isinstance(intents, list) or not intents or len(intents) > 4:
+            raise ToolError("intents must be a list of 1-4 objects")
+        parsed: list[tuple[list[str], str]] = []
+        for item in intents:
+            if not isinstance(item, dict):
+                raise ToolError("each intent must be an object")
+            from_facts = item.get("from_facts")
+            description = item.get("description")
+            if not isinstance(from_facts, list) or not from_facts:
+                raise ToolError("each intent needs a non-empty from_facts list")
+            if not isinstance(description, str) or not description.strip():
+                raise ToolError("each intent needs a non-empty description")
+            parsed.append(([str(fid) for fid in from_facts], description.strip()))
+        created = [
+            self.graph.create_intent(self.challenge, from_facts, description, creator=self.worker_id, worker=None)
+            for from_facts, description in parsed
+        ]
+        self.final_action = "declare"
+        self.final_result = {"intents": created}
+        return json.dumps(self.final_result, ensure_ascii=False)
 
     def _tool_noop(self) -> str:
         """reason 收尾但不改动图（例如当前无需新 Intent）。"""

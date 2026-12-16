@@ -128,3 +128,21 @@
 
 所有改动遵循：先补失败测试再修复；修完跑 ruff/自定义 lint/密钥扫描/覆盖率 ≥95%/变异测试 ≥80%/5 个
 LLM 审查 agent；并在下一轮测评中用上表指标验证，避免只靠“解出数”单一结果下结论。
+
+## 4. 本轮实施进展（2026-12-16）
+
+已实现并补测试（详见 `docs/mistake-ledger.md`）：
+
+- P0-1 平台确认完成（M-001 fixed）：完成工具前经代理 `/status` 查询 `is_completed`，Dispatcher/report 使用平台确认状态。
+- P0-2 reason 多 Intent（M-005 部分）：新增 `declare_intents` 工具一次声明 1–4 条独立 Intent，提示词优先多分支；
+  explore 追加子 Intent 留待后续。
+- P0-3 早结论（M-006 部分）：提示词要求验证完成/遇阻尽快 `conclude_fact`；超时配置实验 A 待下一轮执行。
+- P1-1 环境控制（M-002 fixed / M-003 部分）：删除 solver 侧自动 start 与代理 `/start`；加入环境粘性
+  （未解出且仍有 working Intent 的已有环境不被换走）；环境时长核实/续期 Hint 待后续。
+- P1-2 内存安全阀（M-004 fixed）：只校验 `available >= reserve + per_solver`，不再重复计算 active。
+- P1-3 网关（M-007 部分）：Dispatcher priority 请求保留 1 个并发位；`/health` 暴露并发/在途/排队指标并展示；
+  上游并发基准与自适应默认值待下一轮。
+- P2 日志（M-008 fixed）：HTTP handler 静默客户端断开；Dispatcher 意外异常记录 traceback。
+
+下一轮测评（待执行）：按实验 A/B/C 顺序验证；先跑实验 A（仅超时配置）或直接按本批改动跑 60 分钟测评，
+对比 ctr-2 基线指标。

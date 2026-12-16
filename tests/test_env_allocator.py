@@ -361,15 +361,23 @@ def test_allocator_dynamic_memory_gate(tmp_path: Path) -> None:
 
 
 def test_allocator_memory_gate(tmp_path: Path) -> None:
-    probe = FakeProbe(available_mb=160.0)
+    probe = FakeProbe(available_mb=140.0)
     allocator, events, _popen = make_allocator(tmp_path, probe=probe, memory_reserve_mb=100.0, per_solver_mb=50.0)
-    summary = allocator.reconcile({"a": 3}, set())
-    assert summary["spawned"] == 1
+    summary = allocator.reconcile({"a": 1}, set())
+    assert summary["spawned"] == 0
     assert any(event[0] == "spawn_blocked" for event in events)
-    probe.available_mb = 1000.0
+    probe.available_mb = 160.0
+    summary = allocator.reconcile({"a": 1}, set())
+    assert summary["spawned"] == 1
+    assert allocator.running_counts() == {"a": 1}
+    # 现有 solver 的占用已经反映在 available_mb 里，不能按 active 数重复扣减。
+    summary = allocator.reconcile({"a": 2}, set())
+    assert summary["spawned"] == 1
+    assert allocator.running_counts() == {"a": 2}
+    probe.available_mb = 149.0
     summary = allocator.reconcile({"a": 3}, set())
-    assert summary["spawned"] == 2
-    assert allocator.running_counts() == {"a": 3}
+    assert summary["spawned"] == 0
+    assert allocator.running_counts() == {"a": 2}
 
 
 def test_allocator_reap_stats_and_hard_kill(tmp_path: Path) -> None:

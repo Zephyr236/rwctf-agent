@@ -51,16 +51,17 @@
     `conclude(关键发现 Fact)` 或 `release`。
   - **explore**：输入整张图快照 + intent_id + description；结束 `conclude(客观结论 Fact)`（失败也要写客观结论，
     如「试了 X 未发现 Y」）；硬失败 `release`。
-  - **reason**：输入整张图快照 + fact_ids + open_intents；输出 `complete(from, desc)` 或
-    `declare_intent(from, desc)`（提出新 Intent）或 `noop`，然后释放 reason 租约。
+  - **reason**：输入整张图快照 + fact_ids + open_intents；输出 `complete(from, desc)`（须平台确认已完成）、
+    `declare_intents(intents=[...])`（一次提出 2–4 条可并行的独立 Intent）、`declare_intent(from, desc)` 或
+    `noop`，然后释放 reason 租约。
 - 工具：
   - `bash`：后台任务、超时、读取输出、kill 进程组；只在自己的工作目录执行。
   - 文件：`read_file`、`write_file`、`edit_file`、`list_dir`；只能访问自己的工作目录。
   - 网络：按环境注入的网络接入方式（直连或代理，如代理环境变量）直接访问在线靶机地址；
     不假设具体网络形态，不经过本地转发端口或额外中间层。
-  - 平台：`submit_flag(flag)`（经 runner 侧平台代理提交并返回平台校验结果）；题面/附件副本在启动时已在工作目录。
-    solver 子进程不持有平台 token，不能直接调用平台的环境管理接口。
-  - 图：`read_graph`、`hint_add`、`conclude`、`release`、`complete`、`declare_intent`。
+  - 平台：`submit_flag(flag)`（经 runner 侧平台代理提交并返回平台校验结果）、完成状态查询（完成前由平台确认
+    `is_completed`）；题面/附件副本在启动时已在工作目录。solver 子进程不持有平台 token，也不能通过代理启停环境。
+  - 图：`read_graph`、`hint_add`、`conclude`、`release`、`complete`、`declare_intent`、`declare_intents`。
 - 解出判定：只有平台 `submit_flag` 返回正确才算解出；正确 → 写「flag 已通过平台校验」Fact 并 `complete`；
   错误 → 写「flag X 被平台拒绝」Fact 继续探索。多 flag 题以平台确认全部 flag 为准。
 - 任务超时初值：reason 180s、bootstrap 900s、explore 900s、收尾 180s（可配置）。

@@ -102,6 +102,9 @@ class FakePlatform:
         self.calls.append((code, flag))
         return SubmitResult(correct=self.correct, message="ok", total_flag_count=1)
 
+    def challenge_completed(self, code: str) -> bool:
+        return self.correct
+
 
 @pytest.fixture()
 def graph_env(tmp_path: Path):

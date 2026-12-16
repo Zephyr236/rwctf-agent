@@ -41,6 +41,8 @@ class GatewayStats:
             "prompt_tokens": 0,
             "completion_tokens": 0,
             "total_tokens": 0,
+            "in_flight": 0,
+            "waiting": 0,
             "by_model": {},
         }
 
@@ -62,6 +64,12 @@ class GatewayStats:
 
     def record_completed(self) -> None:
         self._inc("completed")
+
+    def record_in_flight(self, delta: int) -> None:
+        self._inc("in_flight", delta)
+
+    def record_waiting(self, delta: int) -> None:
+        self._inc("waiting", delta)
 
     def record_usage(self, usage: dict[str, Any]) -> None:
         with self._lock:
@@ -95,11 +103,14 @@ class _GatewayHandler(BaseHTTPRequestHandler):
 
     def _send(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            return
 
     def do_GET(self) -> None:
         gateway = self.server.gateway
@@ -108,7 +119,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             self._send(200, {"object": "list", "data": models})
             return
         if self.path.rstrip("/").endswith("/health"):
-            self._send(200, {"status": "ok", "stats": gateway.stats.snapshot()})
+            self._send(200, gateway.health())
             return
         self._send(404, {"error": {"message": "unknown endpoint", "type": "not_found"}})
 
@@ -126,7 +137,8 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             self._send(400, {"error": {"message": "body must be an object", "type": "invalid_request_error"}})
             return
-        status, body = gateway.handle_chat(payload)
+        priority = self.headers.get("X-Arena-Priority", "").strip().lower() in {"1", "true", "dispatcher"}
+        status, body = gateway.handle_chat(payload, priority=priority)
         self._send(status, body)
 
 
@@ -142,7 +154,14 @@ class ModelGateway:
         self._port = port
         self._sleep = sleep
         self.stats = GatewayStats()
-        self._semaphore = threading.BoundedSemaphore(config.max_concurrency)
+        limit = max(1, int(config.max_concurrency))
+        if limit > 1:
+            # 为 Dispatcher 保留 1 个并发位，避免调度请求被 solver 队列挤到超时。
+            self._semaphore = threading.BoundedSemaphore(limit - 1)
+            self._priority_semaphore: threading.BoundedSemaphore | None = threading.BoundedSemaphore(1)
+        else:
+            self._semaphore = threading.BoundedSemaphore(1)
+            self._priority_semaphore = None
         self._server: _GatewayServer | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
@@ -156,6 +175,14 @@ class ModelGateway:
     @property
     def base_url(self) -> str:
         return f"http://{self.host}:{self.port}/v1"
+
+    def health(self) -> dict[str, Any]:
+        """返回 /health 内容：状态、网关统计与并发上限（Dispatcher 状态展示用）。"""
+        return {
+            "status": "ok",
+            "max_concurrency": int(self.config.max_concurrency),
+            "stats": self.stats.snapshot(),
+        }
 
     def start(self) -> str:
         if self._server is None:
@@ -218,15 +245,22 @@ class ModelGateway:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             return 502, {"error": {"message": f"upstream request failed: {exc}", "type": "upstream_error"}}
 
-    def handle_chat(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        """校验后在并发信号量内转发；可重试状态按指数退避重试并累计统计。"""
+    def handle_chat(self, payload: dict[str, Any], *, priority: bool = False) -> tuple[int, dict[str, Any]]:
+        """校验后在并发信号量内转发；priority 请求使用保留位，可重试状态按指数退避重试。"""
         model, error = self._validate(payload)
         if error is not None:
             self.stats.record_error()
             return 400, error
         assert model is not None
         self.stats.record_request(model)
-        with self._semaphore:
+        sem = self._priority_semaphore if priority and self._priority_semaphore is not None else self._semaphore
+        self.stats.record_waiting(1)
+        try:
+            sem.acquire()
+        finally:
+            self.stats.record_waiting(-1)
+        self.stats.record_in_flight(1)
+        try:
             attempt = 0
             while True:
                 status, body = self._post_upstream(payload)
@@ -244,15 +278,32 @@ class ModelGateway:
                 else:
                     self.stats.record_error()
                 return status, body
+        finally:
+            self.stats.record_in_flight(-1)
+            sem.release()
 
 
 class ModelClient:
     """网关客户端：只访问本地 gateway，非 2xx/网络错误转为 ModelError。"""
 
-    def __init__(self, base_url: str, model: str, *, timeout_s: float = 600.0) -> None:
+    def __init__(self, base_url: str, model: str, *, timeout_s: float = 600.0, priority: bool = False) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout_s = timeout_s
+        self.priority = priority
+
+    def health(self) -> dict[str, Any]:
+        """读取本地网关卡 /health（并发/排队/用量指标），失败抛 ModelError。"""
+        root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+        request = urllib.request.Request(root + "/health", headers={"Accept": "application/json"}, method="GET")
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                data = json.loads(response.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ModelError(f"gateway health failed: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ModelError("invalid gateway health response")
+        return data
 
     def chat(
         self,
@@ -274,10 +325,13 @@ class ModelClient:
             payload["max_tokens"] = max_tokens
         if temperature is not None:
             payload["temperature"] = temperature
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.priority:
+            headers["X-Arena-Priority"] = "1"
         request = urllib.request.Request(
             self.base_url + "/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:

@@ -13,7 +13,8 @@ SYSTEM_PROMPT = """你是一个自主解题的 solver，在一个授权的 CTF �
 3. 只有平台 submit_flag 返回 correct=true 才算解出。
 4. 每个任务必须通过任务说明指定的“最终工具”结束，不要只输出普通文本。
 5. Fact 描述要客观、精炼，写清关键洞见和结果（包括失败尝试的客观结论）。
-6. 时间有限：优先推进最可能成功的路径；不要放弃，持续尝试直到解出或时间用完。
+6. 时间有限：优先推进最可能成功的路径；完成一个具体验证或遇到硬阻塞就尽快用 conclude_fact 落 Fact，
+   不要为了耗时间拖到超时；不要放弃，持续尝试直到解出或时间用完。
 7. 不要打印、记录或泄露任何凭据或环境变量（token、API key、proxy 账号密码等）。"""
 
 NUDGE_PROMPT = "请现在调用最终工具结束本任务，不要只输出文本。"
@@ -41,7 +42,7 @@ def bootstrap_prompt(origin: str, goal: str, hints_json: str, graph_yaml: str, t
 - 如果已解出：description 写关键结论（包含 flag 与平台校验结果），并传 `complete_from=["self"]`（表示用刚写入的
   这条 Fact 完成项目）和 complete_description。
 - 如果时间快到或确实无法继续：description 写你已确认的最关键客观发现（即使是初步进展）。
-不要过早放弃；持续尝试直到解出或时间用完。"""
+- 每完成一轮清晰验证或遇到硬阻塞就尽早 conclude_fact，不要拖到超时；不要过早放弃。"""
 
 
 def explore_prompt(intent_id: str, intent_description: str, graph_yaml: str, time_left_s: int) -> str:
@@ -55,8 +56,8 @@ def explore_prompt(intent_id: str, intent_description: str, graph_yaml: str, tim
 # 图快照
 {graph_yaml}
 
-执行这条探索。结束时必须调用 conclude_fact(description=客观结论)（即使尝试失败，也要写客观结论），
-或调用 release_intent(reason=硬失败原因，例如环境不可用且无法继续）。
+执行这条探索。一旦完成核心验证/尝试就立即调用 conclude_fact(description=客观结论)（即使尝试失败，
+也要写客观结论），不要拖到时间耗尽；或调用 release_intent(reason=硬失败原因，例如环境不可用且无法继续）。
 如果据此找到 flag 并 submit_flag 成功：在 conclude_fact 里同时传 `complete_from=["self"]` 和 complete_description。"""
 
 
@@ -64,8 +65,10 @@ def reason_prompt(graph_yaml: str, fact_ids_json: str, open_intents_json: str, t
     return f"""## 当前任务：reason
 
 读整张图，判断两件事：
-1. 现有 facts 是否已经满足 goal？
-2. 如果未满足，下一步应声明哪个新的探索 Intent？
+1. 现有 facts 是否已经满足 goal？（只有确认已有平台正确提交/明确满足 goal 时才可 complete_project）
+2. 如果未满足，下一步应声明哪些新的探索 Intent？如果存在多个彼此独立、可以并行推进的方向，优先用
+   declare_intents 一次声明 2–4 条（每条要有具体可执行的描述与合法来源 Fact），让多个 solver 同时工作；
+   否则用 declare_intent 声明 1 条。
 
 - 剩余时间约 {time_left_s} 秒
 
@@ -78,8 +81,10 @@ def reason_prompt(graph_yaml: str, fact_ids_json: str, open_intents_json: str, t
 # 当前未结论的 intent
 {open_intents_json}
 
-结束时必须调用以下三个工具之一：
-- complete_project(from_facts, description)：现有 facts 已满足 goal；
-- declare_intent(from_facts, description)：提出一个新的探索方向
-  （from_facts 必须来自上面的合法 fact id，不能包含 goal）；
-- noop()：当前不需要提出新方向（仅在已有进行中的 intent 时可用）。"""
+结束时必须调用以下工具之一：
+- complete_project(from_facts, description)：现有 facts 已确认满足 goal 且平台已完成校验（不能仅凭推测）；
+- declare_intents(intents=[{{"from_facts": [...], "description": "..."}}, ...])：一次提出 2–4 条彼此独立的探索方向，
+  优先使用它来获得并行度；
+- declare_intent(from_facts, description)：只有确实只有一个方向时，提出一条新方向；
+- noop()：当前不需要提出新方向（仅在已有进行中的 intent 时可用）。
+from_facts 必须来自上面的合法 fact id，不能包含 goal。"""

@@ -8,7 +8,7 @@ import pytest
 
 from arena.config import DispatcherConfig, EnvConfig, Limits, ModelConfig, SolverConfig
 from arena.platform.base import ChallengeMeta, FileEntry, PlatformError, SubmitResult
-from arena.runner import run_attempt
+from arena.runner import _platform_completed, run_attempt
 
 
 class ModelServer:
@@ -37,24 +37,33 @@ class ModelServer:
                 with server_self.lock:
                     server_self.requests.append(payload)
                 if payload.get("tools"):
+                    solved = False
+                    for item in payload.get("messages", []):
+                        if isinstance(item, dict) and item.get("role") == "tool":
+                            try:
+                                content = json.loads(str(item.get("content") or ""))
+                            except (ValueError, TypeError):
+                                continue
+                            if isinstance(content, dict) and content.get("correct") is True:
+                                solved = True
+                    if solved:
+                        call = {
+                            "name": "conclude_fact",
+                            "arguments": json.dumps(
+                                {
+                                    "description": "solved via flag",
+                                    "complete_from": ["self"],
+                                    "complete_description": "flag verified by platform",
+                                }
+                            ),
+                        }
+                    else:
+                        call = {"name": "submit_flag", "arguments": json.dumps({"flag": "flag{ok}"})}
                     message = {
                         "role": "assistant",
                         "content": "",
                         "tool_calls": [
-                            {
-                                "id": "call_1",
-                                "type": "function",
-                                "function": {
-                                    "name": "conclude_fact",
-                                    "arguments": json.dumps(
-                                        {
-                                            "description": "solved via flag",
-                                            "complete_from": ["f001"],
-                                            "complete_description": "flag verified by platform",
-                                        }
-                                    ),
-                                },
-                            }
+                            {"id": "call_1", "type": "function", "function": call},
                         ],
                     }
                 else:
@@ -93,6 +102,7 @@ class FakePlatform:
         self.started: list[str] = []
         self.closed: list[str] = []
         self.submitted: list[tuple[str, str]] = []
+        self.completed: set[str] = set()
 
     def list_challenges(self) -> list[ChallengeMeta]:
         return [
@@ -146,7 +156,14 @@ class FakePlatform:
 
     def submit_flag(self, code: str, flag: str) -> SubmitResult:
         self.submitted.append((code, flag))
+        self.completed.add(code)
         return SubmitResult(correct=True, message="ok", is_completed=True, correct_flag_count=1, total_flag_count=1)
+
+    def completed_codes(self, codes: list[str]) -> set[str]:
+        return {code for code in codes if code in self.completed}
+
+    def challenge_completed(self, code: str) -> bool:
+        return code in self.completed
 
 
 def make_config(tmp_path: Path, model_url: str, **overrides) -> EnvConfig:
@@ -333,3 +350,24 @@ def test_solver_env_injects_target_proxy_and_excludes_secrets(tmp_path: Path) ->
     assert "127.0.0.1" in env["NO_PROXY"]
     assert "ARENA_MODEL_API_KEY" not in env and "ARENA_SOLVER_TOKEN" not in env
     assert env["ARENA_PLATFORM_PROXY_URL"] == "http://127.0.0.1:3"
+
+
+def test_platform_completed_helper_fallbacks() -> None:
+    challenges = [ChallengeMeta.from_payload({"unique_code": "c1", "title": "C1"})]
+
+    class ListOnly:
+        def list_challenges(self) -> list[ChallengeMeta]:
+            return [ChallengeMeta.from_payload({"unique_code": "c1", "title": "C1", "is_completed": True})]
+
+    class Broken:
+        def list_challenges(self) -> list[ChallengeMeta]:
+            raise PlatformError("down")
+
+    class Batched:
+        def completed_codes(self, codes: list[str]) -> set[str]:
+            return {code for code in codes if code == "c1"}
+
+    assert _platform_completed(Batched(), challenges) == {"c1"}
+    assert _platform_completed(ListOnly(), challenges) == {"c1"}
+    assert _platform_completed(Broken(), challenges) is None
+    assert _platform_completed(object(), challenges) is None

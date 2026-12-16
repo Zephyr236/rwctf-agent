@@ -78,6 +78,9 @@ class FakePlatform:
             raise PlatformError("submit down")
         return SubmitResult(correct=False, message="wrong", total_flag_count=1)
 
+    def challenge_completed(self, code: str) -> bool:
+        return True
+
 
 @pytest.fixture()
 def graph():

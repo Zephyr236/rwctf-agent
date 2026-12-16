@@ -213,6 +213,9 @@ def test_list_challenges_parsing(fake_platform: FakePlatform) -> None:
     assert offline.online is False
     assert offline.is_completed is True
     assert online.to_public_dict()["code"] == "c-online"
+    assert client.challenge_completed("c-offline") is True
+    assert client.challenge_completed("c-online") is False
+    assert client.challenge_completed("missing") is False
 
 
 def test_files_and_download(fake_platform: FakePlatform) -> None:
@@ -341,21 +344,25 @@ def test_platform_proxy_and_submit_client() -> None:
         def __init__(self) -> None:
             self.submits: list[tuple[str, str]] = []
             self.starts: list[str] = []
-            self.fail_not_started = True
+            self.fail_not_started = False
             self.fail_hard = False
+            self.completed: set[str] = set()
 
         def submit_flag(self, code: str, flag: str) -> SubmitResult:
             self.submits.append((code, flag))
             if self.fail_hard:
                 raise PlatformError("boom")
             if self.fail_not_started:
-                self.fail_not_started = False
                 raise PlatformHTTPError(409, '{"code":"challenge_not_started"}')
+            self.completed.add(code)
             return SubmitResult(correct=True, message="ok", is_completed=True, correct_flag_count=1, total_flag_count=1)
 
         def start_env(self, code: str) -> dict:
             self.starts.append(code)
             return {"unique_code": code, "container_status": "available"}
+
+        def challenge_completed(self, code: str) -> bool:
+            return code in self.completed
 
     stub = StubPlatform()
     events: list[tuple[str, dict]] = []
@@ -365,21 +372,50 @@ def test_platform_proxy_and_submit_client() -> None:
         client = SubmitProxyClient(url)
         result = client.submit_flag("c1", "flag{x}")
         assert result.correct is True and result.is_completed is True
-        assert stub.starts == ["c1"]
-        assert len(stub.submits) == 2
+        assert stub.starts == []
+        assert client.challenge_completed("c1") is True
+        assert client.challenge_completed("c2") is False
         assert any(name == "submit" for name, _ in events)
-        started = client.start_env("c2")
-        assert started["ok"] is True
-        assert stub.starts == ["c1", "c2"]
-        assert any(name == "env_start_by_solver" for name, _ in events)
+        assert not any(name == "env_start_by_solver" for name, _ in events)
         with urllib.request.urlopen(url + "/health", timeout=5) as response:
             assert json.loads(response.read())["status"] == "ok"
         with pytest.raises(urllib.error.HTTPError) as info:
             urllib.request.urlopen(url + "/nope", timeout=5)
         assert info.value.code == 404
+        start_req = urllib.request.Request(
+            url + "/start", data=b'{"challenge":"c1"}', headers={"Content-Type": "application/json"}, method="POST"
+        )
+        with pytest.raises(urllib.error.HTTPError) as info:
+            urllib.request.urlopen(start_req, timeout=5)
+        assert info.value.code == 404
+        stub.fail_not_started = True
+        with pytest.raises(PlatformHTTPError) as info:
+            client.submit_flag("c2", "flag{x}")
+        assert info.value.status == 502
+        assert stub.starts == []
+        stub.fail_not_started = False
         stub.fail_hard = True
         with pytest.raises(PlatformHTTPError) as info:
             client.submit_flag("c1", "flag{y}")
         assert info.value.status == 502
+    finally:
+        proxy.stop()
+
+
+def test_platform_proxy_completion_fallback_without_checker() -> None:
+    class ListOnlyPlatform:
+        def list_challenges(self) -> list[ChallengeMeta]:
+            return [
+                ChallengeMeta.from_payload({"unique_code": "c1", "title": "C1", "is_completed": True}),
+                ChallengeMeta.from_payload({"unique_code": "c2", "title": "C2", "is_completed": False}),
+            ]
+
+    proxy = PlatformProxyServer(ListOnlyPlatform())
+    url = proxy.start()
+    try:
+        client = SubmitProxyClient(url)
+        assert client.challenge_completed("c1") is True
+        assert client.challenge_completed("c2") is False
+        assert client.challenge_completed("missing") is False
     finally:
         proxy.stop()

@@ -9,6 +9,7 @@ import json
 import os
 import threading
 import time
+import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,6 +52,7 @@ class Dispatcher:
         deadline: float,
         runlog: Callable[[str, dict[str, Any]], None] | None = None,
         dispatcher_json_path: Path | None = None,
+        solved_provider: Callable[[], set[str] | None] | None = None,
         clock: Callable[[], float] = time.time,
         log: Callable[[str], None] = print,
     ) -> None:
@@ -65,6 +67,7 @@ class Dispatcher:
         self.deadline = deadline
         self._runlog = runlog
         self.dispatcher_json_path = dispatcher_json_path
+        self.solved_provider = solved_provider
         self.clock = clock
         self.log = log
         self.last_allocation: dict[str, Any] | None = None
@@ -128,12 +131,26 @@ class Dispatcher:
             memory_gate = self.allocator.memory_view() if hasattr(self.allocator, "memory_view") else None
         except Exception:
             memory_gate = None
+        gateway = None
+        health = getattr(self.model_client, "health", None)
+        if callable(health):
+            try:
+                gateway = health()
+            except Exception:
+                gateway = None
+        platform_solved: set[str] | None = None
+        if self.solved_provider is not None:
+            try:
+                platform_solved = self.solved_provider()
+            except Exception:
+                platform_solved = None
         now = self.clock()
         state: dict[str, Any] = {
             "resources": resources,
             "time": {"elapsed_s": max(0.0, now - self.run_started_at), "remaining_s": max(0.0, self.deadline - now)},
             "solvers": {"count": len(processes), "processes": processes},
             "memory_gate": memory_gate,
+            "gateway": gateway,
             "max_online_envs": self.env_controller.max_online,
             "challenges": [],
             "last_allocation": self.last_allocation,
@@ -141,7 +158,10 @@ class Dispatcher:
         solved: set[str] = set()
         for challenge in self.challenges:
             graph_state, completed, error = self._graph_state(challenge.code)
-            is_solved = completed or challenge.is_completed
+            if platform_solved is not None:
+                is_solved = challenge.code in platform_solved
+            else:
+                is_solved = completed or challenge.is_completed
             if is_solved:
                 solved.add(challenge.code)
             entry: dict[str, Any] = {
@@ -168,6 +188,26 @@ class Dispatcher:
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
+
+    def _sticky_envs(self, proposed: list[str], state: dict[str, Any], solved: set[str]) -> list[str]:
+        """未解出且仍有 working Intent 的已有环境必须保留，防止解题中途被换走导致靶机失联。"""
+        previous = list((self.last_allocation or {}).get("envs", []))
+        entries = {entry["code"]: entry for entry in state.get("challenges", [])}
+        result = list(dict.fromkeys(proposed))
+        for code in previous:
+            if code in result or code in solved:
+                continue
+            entry = entries.get(code)
+            if not entry or not entry.get("online"):
+                continue
+            graph_state = entry.get("graph") or {}
+            if int(graph_state.get("working_intents", 0)) <= 0:
+                continue
+            if len(result) < self.env_controller.max_online:
+                result.append(code)
+            elif result:
+                result[-1] = code
+        return result[: self.env_controller.max_online]
 
     def tick(self) -> dict[str, Any] | None:
         """执行一次调度：构建状态→调模型→校验补全→调和环境与 solver→写 dispatcher.json。"""
@@ -197,6 +237,13 @@ class Dispatcher:
             for code in codes:
                 if code not in allocation["solvers"]:
                     allocation["solvers"][code] = int(previous["solvers"].get(code, 0))
+        proposed_envs = list(allocation["envs"])
+        allocation["envs"] = self._sticky_envs(proposed_envs, _state, solved)
+        if allocation["envs"] != proposed_envs:
+            self._event(
+                "env_sticky_kept",
+                {"proposed": proposed_envs, "final": list(allocation["envs"])},
+            )
         self.last_allocation = allocation
         self.env_controller.reconcile(allocation["envs"])
         summary = self.allocator.reconcile(allocation["solvers"], solved)
@@ -226,7 +273,7 @@ class Dispatcher:
                 self._event("dispatcher_error", {"error": str(exc)[:300]})
             except Exception as exc:
                 self.log(f"dispatcher unexpected error: {exc}")
-                self._event("dispatcher_error", {"error": str(exc)[:300]})
+                self._event("dispatcher_error", {"error": str(exc)[:300], "traceback": traceback.format_exc()[-1500:]})
             self._stop.wait(self.config.interval_s)
 
     def start(self) -> None:

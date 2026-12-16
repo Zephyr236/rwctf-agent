@@ -47,6 +47,14 @@ def render_state(state: dict[str, Any]) -> str:
             f"- 内存安全阀: 预留 {gate.get('reserve_mb', '?')} MB, 每 solver 估算 {gate.get('per_solver_mb', '?')} MB, "
             f"按当前可用内存最多还可新增约 {gate.get('max_new_solvers', '?')} 个 solver"
         )
+    gateway = state.get("gateway") or {}
+    stats = gateway.get("stats") if isinstance(gateway, dict) else None
+    if isinstance(stats, dict):
+        lines.append(
+            f"- 模型网关: 并发上限 {gateway.get('max_concurrency', '?')}, 在途 {stats.get('in_flight', '?')}, "
+            f"排队 {stats.get('waiting', '?')}, 请求 {stats.get('requests', '?')}/完成 {stats.get('completed', '?')}/"
+            f"错误 {stats.get('errors', '?')}/重试 {stats.get('retries', '?')}"
+        )
     lines.append("")
     lines.append("## 每道题状态")
     for index, challenge in enumerate(state.get("challenges") or [], start=1):

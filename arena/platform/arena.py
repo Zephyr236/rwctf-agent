@@ -174,3 +174,12 @@ class ArenaPlatformClient:
         if not isinstance(payload, dict):
             raise PlatformError("unexpected submit response")
         return SubmitResult.from_payload(payload)
+
+    def completed_codes(self, codes: list[str]) -> set[str]:
+        """一次 list_challenges 返回给定题目中平台确认已完成的 code 集合。"""
+        wanted = set(codes)
+        return {item.code for item in self.list_challenges() if item.code in wanted and item.is_completed}
+
+    def challenge_completed(self, code: str) -> bool:
+        """向平台确认该题是否已完成（is_completed），完成工具以此为前置条件。"""
+        return code in self.completed_codes([code])

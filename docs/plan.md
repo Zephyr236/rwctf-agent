@@ -189,7 +189,7 @@
 |---|---|---|---|
 | **bootstrap** | 初始态，抢到保留 bootstrap Intent | origin、goal、hints | 解出时 `conclude(fact)` + `complete`；没解出/超时 → 收尾阶段 `conclude(关键发现 Fact)` 或 `release` |
 | **explore** | 抢到一条未认领 Intent | 整张图快照 + intent_id + description | `conclude(客观结论 Fact)`（失败也要写客观结论，如「试了 X 未发现 Y」）；硬失败 → `release` |
-| **reason** | 抢到项目级 reason 租约，且没有可认领 Intent | 整张图快照 + fact_ids + open_intents | `complete(from, desc)` 或 `declare_intent(from, desc)`（提出新 Intent）或 `noop`；然后 release 租约 |
+| **reason** | 抢到项目级 reason 租约，且没有可认领 Intent | 整张图快照 + fact_ids + open_intents | `complete(from, desc)`（须平台确认）或 `declare_intents(intents=[...])`（一次 2–4 条并行 Intent）/`declare_intent` 或 `noop`；然后 release 租约 |
 
 **任务内的 OODA 循环**
 
@@ -205,7 +205,8 @@
   不假设具体网络形态，不经过本地转发端口或额外中间层。
 - 平台：`submit_flag(flag)`（平台校验并返回结果）；读取题面/附件（每个 solver 启动时工作目录里已有
   自己的一份题面与附件副本）。
-- 图：`read_graph`、`hint_add`、任务收尾工具 `conclude` / `release` / `complete` / `declare_intent`。
+- 图：`read_graph`、`hint_add`、任务收尾工具 `conclude` / `release` / `complete` / `declare_intent` /
+  `declare_intents`（一次声明多条独立 Intent）。
 - 严格禁止：预写答案、按题号写死的策略；所有结论必须来自工具执行或图上的信息。
 
 **完成判定与多 Flag**
@@ -454,7 +455,8 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
 - bash：正常执行、超时、后台任务、读取输出、kill 进程组；只在自己的工作目录运行。
 - 文件：read/write/edit/list；路径不能越出自己的工作目录。
 - 平台工具：submit_flag 正确/错误/重复/接口异常；正确 → 写 Fact + complete，错误 → 写 Fact 继续。
-- 图工具：conclude/release/complete/declare_intent/hint_add/read_graph 参数校验与错误处理。
+- 图工具：conclude/release/complete/declare_intent/declare_intents/hint_add/read_graph 参数校验与错误处理；
+  完成工具必须平台确认 is_completed 才允许。
 - 模型工具调用解析：多工具调用、非法参数、未知工具容错。
 - 隔离：solver A 看不到 solver B 的工作目录；只能通过图共享信息。
 

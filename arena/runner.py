@@ -197,8 +197,49 @@ def _snapshot_view(probe: ResourceProbe) -> dict[str, object]:
         return {}
 
 
-def _collect_results(graph_client: GraphClient, challenges: list[ChallengeMeta]) -> list[dict[str, Any]]:
-    """汇总每题图状态与 fact/intent 数量用于 report.json。"""
+def _make_runlog(path: Path) -> Callable[[str, dict[str, Any] | None], None]:
+    lock = threading.Lock()
+
+    def runlog(kind: str, payload: dict[str, Any] | None = None) -> None:
+        record = {"ts": _utc_now(), "kind": kind}
+        if payload:
+            record.update(payload)
+        with lock, open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    return runlog
+
+
+def _platform_completed(platform_client: PlatformClient, challenges: list[ChallengeMeta]) -> set[str] | None:
+    """向平台确认已完成题目集合；一次性查询所有题，平台不支持时返回 None。"""
+    codes = [challenge.code for challenge in challenges]
+    batch = getattr(platform_client, "completed_codes", None)
+    if callable(batch):
+        try:
+            return set(batch(codes))
+        except PlatformError:
+            return None
+    checker = getattr(platform_client, "challenge_completed", None)
+    if callable(checker):
+        try:
+            return {code for code in codes if checker(code)}
+        except PlatformError:
+            return None
+    lister = getattr(platform_client, "list_challenges", None)
+    if callable(lister):
+        try:
+            return {meta.code for meta in lister() if meta.is_completed}
+        except PlatformError:
+            return None
+    return None
+
+
+def _collect_results(
+    graph_client: GraphClient,
+    challenges: list[ChallengeMeta],
+    platform_completed: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """汇总每题平台确认/图状态与 fact/intent 数量用于 report.json。"""
     results: list[dict[str, Any]] = []
     for challenge in challenges:
         try:
@@ -208,13 +249,21 @@ def _collect_results(graph_client: GraphClient, challenges: list[ChallengeMeta])
             intent_count = len(detail["intents"])
         except GraphError:
             graph_status, fact_count, intent_count = "unknown", 0, 0
+        if platform_completed is not None:
+            status = (
+                "completed"
+                if challenge.code in platform_completed
+                else ("unverified_completed" if graph_status == "completed" else graph_status)
+            )
+        else:
+            status = graph_status
         results.append(
             {
                 "code": challenge.code,
                 "title": challenge.title,
                 "online": challenge.online,
                 "points": challenge.points,
-                "status": graph_status,
+                "status": status,
                 "facts": fact_count,
                 "intents": intent_count,
             }
@@ -245,16 +294,7 @@ def run_attempt(
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     run_dir = Path(config.runs_dir) / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    runlog_path = run_dir / "runlog.jsonl"
-    log_lock = threading.Lock()
-
-    def runlog(kind: str, payload: dict[str, Any] | None = None) -> None:
-        record = {"ts": _utc_now(), "kind": kind}
-        if payload:
-            record.update(payload)
-        with log_lock, open(runlog_path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-
+    runlog = _make_runlog(run_dir / "runlog.jsonl")
     store = GraphStore(run_dir / "graph.db")
     graph_server = GraphServer(store)
     gateway: ModelGateway | None = None
@@ -268,7 +308,7 @@ def run_attempt(
         graph_client = GraphClient(graph_url)
         gateway = ModelGateway(config.model)
         gateway_url = gateway.start()
-        model_client = ModelClient(gateway_url, config.model.name, timeout_s=config.model.timeout_s)
+        model_client = ModelClient(gateway_url, config.model.name, timeout_s=config.model.timeout_s, priority=True)
         platform_client = platform or ArenaPlatformClient(config.solver_api_base, config.solver_token)
         proxy_server = PlatformProxyServer(platform_client, on_event=runlog)
         platform_proxy_url = proxy_server.start()
@@ -326,6 +366,7 @@ def run_attempt(
             deadline=deadline,
             runlog=runlog,
             dispatcher_json_path=run_dir / "dispatcher.json",
+            solved_provider=lambda: _platform_completed(platform_client, challenges),
             clock=clock,
             log=log,
         )
@@ -339,7 +380,8 @@ def run_attempt(
         allocator.stop_all()
         env_controller.close_all()
         finished = clock()
-        challenge_results = _collect_results(graph_client, challenges)
+        platform_completed = _platform_completed(platform_client, challenges)
+        challenge_results = _collect_results(graph_client, challenges, platform_completed)
         solved = sum(1 for item in challenge_results if item["status"] == "completed")
         resources_view = _snapshot_view(probe)
         report: dict[str, Any] = {

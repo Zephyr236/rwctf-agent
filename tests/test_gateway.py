@@ -281,3 +281,36 @@ def test_model_client_payload_fields(upstream: FakeUpstream) -> None:
         assert request["temperature"] == 0.5
     finally:
         gateway.stop()
+
+
+def test_gateway_priority_lane_and_health_metrics(upstream: FakeUpstream) -> None:
+    upstream.delay = 0.3
+    gateway = make_gateway(upstream, max_concurrency=2)
+    try:
+        normal = ModelClient(gateway.base_url, "test-model")
+        priority = ModelClient(gateway.base_url, "test-model", priority=True)
+        errors: list[Exception] = []
+
+        def call_normal() -> None:
+            try:
+                normal.chat([{"role": "user", "content": "normal"}])
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=call_normal)
+        thread.start()
+        deadline = time.time() + 2
+        while time.time() < deadline and upstream.active < 1:
+            time.sleep(0.01)
+        response = priority.chat([{"role": "user", "content": "priority"}])
+        assert response["choices"][0]["message"]["content"] == "pong"
+        thread.join(timeout=5)
+        assert not errors
+        assert upstream.max_active == 2
+        health = priority.health()
+        assert health["max_concurrency"] == 2
+        assert health["stats"]["completed"] == 2
+        assert health["stats"]["in_flight"] == 0
+        assert health["stats"]["waiting"] == 0
+    finally:
+        gateway.stop()

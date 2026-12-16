@@ -1,6 +1,6 @@
-"""Runner 侧平台代理：solver 只访问本机代理提交 flag / 请求环境，不接触平台 token（INV-8）。
+"""Runner 侧平台代理：solver 只访问本机代理提交 flag / 查询完成状态，不接触平台 token（INV-8）。
 
-平台要求先 start 环境后才能提交；submit 收到 not_started 时会补调 start 再重试一次。
+环境启停只能由 Dispatcher 经 runner 直接调用平台 API；代理不向 solver 暴露启动环境接口。
 """
 
 from __future__ import annotations
@@ -33,11 +33,14 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
     def _send(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            return
 
     def _read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0"))
@@ -72,12 +75,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     return
                 self._send(200, proxy.submit(challenge, flag))
                 return
-            if path == "/start":
+            if path == "/status":
                 challenge = str(body.get("challenge") or "")
                 if not challenge:
                     self._send(400, {"error": "challenge is required"})
                     return
-                self._send(200, {"ok": True, "result": proxy.start_env(challenge)})
+                self._send(200, {"code": challenge, "is_completed": proxy.challenge_completed(challenge)})
                 return
             self._send(404, {"error": "unknown endpoint"})
         except PlatformError as exc:
@@ -85,7 +88,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
 
 class PlatformProxyServer:
-    """本地 HTTP 代理：POST /submit 提交 flag、POST /start 启动环境、GET /health 健康检查。"""
+    """本地 HTTP 代理：POST /submit 提交 flag、POST /status 查询平台完成状态、GET /health 健康检查。"""
 
     def __init__(
         self,
@@ -121,30 +124,28 @@ class PlatformProxyServer:
         if self._on_event is not None:
             self._on_event(name, payload)
 
-    def submit(self, challenge: str, flag: str, *, _retry: bool = True) -> dict[str, Any]:
-        """代提交 flag；遇到平台 not_started 时自动启动环境并重试一次，结果写 submit 事件。"""
-        try:
-            result = self.platform.submit_flag(challenge, flag)
-        except PlatformError as exc:
-            if _retry and "not_started" in str(exc).lower():
-                self.platform.start_env(challenge)
-                return self.submit(challenge, flag, _retry=False)
-            raise
+    def submit(self, challenge: str, flag: str) -> dict[str, Any]:
+        """代提交 flag 并记录 submit 事件；不自动启动环境（环境启停只由 Dispatcher 决定）。"""
+        result = self.platform.submit_flag(challenge, flag)
         self._event(
             "submit",
             {"code": challenge, "correct": result.correct, "is_completed": result.is_completed},
         )
         return result.to_dict()
 
-    def start_env(self, challenge: str) -> dict[str, Any]:
-        """启动环境并记录 env_start_by_solver 事件。"""
-        result = self.platform.start_env(challenge)
-        self._event("env_start_by_solver", {"code": challenge})
-        return result
+    def challenge_completed(self, challenge: str) -> bool:
+        """向平台确认题目是否已完成；供 solver 完成工具做前置校验。"""
+        checker = getattr(self.platform, "challenge_completed", None)
+        if callable(checker):
+            return bool(checker(challenge))
+        for meta in self.platform.list_challenges():
+            if meta.code == challenge:
+                return bool(meta.is_completed)
+        return False
 
 
 class SubmitProxyClient:
-    """Solver-side client for the runner's platform proxy (no platform token needed)."""
+    """solver 侧代理客户端：提交 flag、查询完成状态；不持有平台 token，也不能启停环境。"""
 
     def __init__(self, base_url: str, timeout_s: float = 120.0) -> None:
         self.base_url = base_url.rstrip("/")
@@ -175,5 +176,6 @@ class SubmitProxyClient:
     def submit_flag(self, code: str, flag: str) -> SubmitResult:
         return SubmitResult.from_payload(self._post("/submit", {"challenge": code, "flag": flag}))
 
-    def start_env(self, code: str) -> dict[str, Any]:
-        return self._post("/start", {"challenge": code})
+    def challenge_completed(self, code: str) -> bool:
+        data = self._post("/status", {"challenge": code})
+        return bool(data.get("is_completed"))

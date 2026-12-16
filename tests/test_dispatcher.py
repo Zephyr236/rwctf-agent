@@ -1,5 +1,6 @@
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -138,6 +139,10 @@ def test_render_state_contains_sections() -> None:
             },
             "solvers": {"count": 1, "processes": [{"worker_id": "w1", "challenge": "ch1", "rss_mb": 10.0}]},
             "time": {"elapsed_s": 10.0, "remaining_s": 20.0},
+            "gateway": {
+                "max_concurrency": 4,
+                "stats": {"in_flight": 1, "waiting": 2, "requests": 3, "completed": 2, "errors": 0, "retries": 1},
+            },
             "max_online_envs": 2,
             "challenges": [
                 {
@@ -186,6 +191,7 @@ def test_render_state_contains_sections() -> None:
     assert "容器 OOM 次数: 1" in text
     assert "内存安全阀: 预留 256.0 MB, 每 solver 估算 64.0 MB" in text
     assert "最多还可新增约 12 个 solver" in text
+    assert "模型网关: 并发上限 4, 在途 1, 排队 2" in text
     assert "图: 初始态=否, facts=3, 未认领 intent=1, 进行中 intent=0, hints=1" in text
     assert "[ch2] U · 离线" in text and "已解出" in text
     from arena.dispatcher.state import _fmt_seconds
@@ -254,6 +260,13 @@ class StubModel:
             raise item
         return item
 
+    def health(self) -> dict:
+        return {
+            "status": "ok",
+            "max_concurrency": 4,
+            "stats": {"in_flight": 1, "waiting": 2, "requests": 3, "completed": 2, "errors": 0, "retries": 1},
+        }
+
 
 def content_response(text: str) -> dict:
     return {"choices": [{"message": {"content": text}}]}
@@ -281,6 +294,7 @@ def make_dispatcher(
     probe=None,
     runlog=None,
     clock=None,
+    solved_provider=None,
 ) -> tuple[Dispatcher, list, StubAllocator, StubEnvController]:
     challenges = [
         ChallengeMeta.from_payload(
@@ -316,6 +330,7 @@ def make_dispatcher(
         deadline=2000.0,
         runlog=_runlog,
         dispatcher_json_path=tmp_path / "dispatcher.json",
+        solved_provider=solved_provider,
         clock=clock or (lambda: 1000.0),
         log=lambda _m: None,
     )
@@ -415,6 +430,58 @@ def test_dispatcher_detects_solved_challenge(tmp_path: Path, graph_client: Graph
     env.max_online = 1
     dispatcher.tick()
     assert env.reconciled[-1] == ["ch1"]
+
+
+def test_dispatcher_sticky_envs_protects_working_challenges(tmp_path: Path, graph_client: GraphClient) -> None:
+    model = StubModel([])
+    dispatcher, _events, _allocator, env = make_dispatcher(tmp_path, graph_client, model)
+    dispatcher.last_allocation = {"solvers": {"ch1": 1}, "envs": ["ch1"], "reason": "old"}
+    state = {
+        "challenges": [
+            {"code": "ch1", "online": True, "graph": {"working_intents": 1}},
+            {"code": "ch2", "online": True, "graph": {"working_intents": 0}},
+        ]
+    }
+    assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch2", "ch1"]
+    env.max_online = 1
+    assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch1"]
+    assert dispatcher._sticky_envs(["ch2"], state, {"ch1"}) == ["ch2"]
+    state["challenges"][0]["graph"]["working_intents"] = 0
+    assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch2"]
+
+
+def test_dispatcher_solved_provider_and_gateway_metrics(tmp_path: Path, graph_client: GraphClient) -> None:
+    model = StubModel(
+        [
+            content_response(json.dumps({"solvers": {"ch1": 1, "ch2": 1}, "envs": ["ch1"], "reason": "go"})),
+        ]
+    )
+    dispatcher, events, allocator, _env = make_dispatcher(
+        tmp_path, graph_client, model, solved_provider=lambda: {"ch2"}
+    )
+    text, state, solved = dispatcher.build_state()
+    assert solved == {"ch2"}
+    assert state["challenges"][1]["solved"] is True
+    assert state["challenges"][0]["solved"] is False
+    assert state["gateway"]["max_concurrency"] == 4
+    assert "模型网关: 并发上限 4" in text
+    payload = dispatcher.tick()
+    assert payload is not None
+    assert allocator.reconciled[0][1] == {"ch2"}
+    assert any(name == "dispatcher_decision" for name, _ in events)
+
+
+def test_dispatcher_tick_emits_sticky_event(tmp_path: Path, graph_client: GraphClient) -> None:
+    graph_client.heartbeat_intent("ch1", "i001", "w1")
+    model = StubModel(
+        [content_response(json.dumps({"solvers": {"ch1": 1, "ch2": 0}, "envs": ["ch2"], "reason": "swap"}))]
+    )
+    dispatcher, events, _allocator, env = make_dispatcher(tmp_path, graph_client, model)
+    dispatcher.challenges[1] = replace(dispatcher.challenges[1], online=True)
+    dispatcher.last_allocation = {"solvers": {"ch1": 1, "ch2": 0}, "envs": ["ch1"], "reason": "old"}
+    dispatcher.tick()
+    assert env.reconciled[-1] == ["ch2", "ch1"]
+    assert any(name == "env_sticky_kept" for name, _ in events)
 
 
 def test_dispatcher_start_stop_thread(tmp_path: Path, graph_client: GraphClient) -> None:

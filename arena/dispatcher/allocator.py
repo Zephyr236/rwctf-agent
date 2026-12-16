@@ -255,11 +255,10 @@ class SolverAllocator:
         }
 
     def _memory_allows(self) -> bool:
-        """检查本次追加一个 solver 是否满足内存安全阀条件。"""
+        """检查本次追加一个 solver 是否满足内存安全阀条件（现有 solver 占用已在 available 中扣除）。"""
         snapshot = self.probe.snapshot()
         reserve = self._reserve_mb(snapshot)
-        per_solver = self._per_solver_mb()
-        required = reserve + per_solver * (len(self.active) + 1)
+        required = reserve + self._per_solver_mb()
         return float(snapshot.available_mb) >= required
 
     def reconcile(self, solvers: Mapping[str, int], solved: set[str]) -> dict[str, int]:

@@ -13,11 +13,15 @@ from arena.solver.tools import SolverTools, ToolError, tool_schemas
 
 
 class FakePlatform:
-    def __init__(self, correct: bool = True, not_started_once: bool = False) -> None:
+    def __init__(self, correct: bool = True, not_started_once: bool = False, completed: bool = True) -> None:
         self.correct = correct
         self.calls: list[tuple[str, str]] = []
         self.started: list[str] = []
         self.not_started_once = not_started_once
+        self.completed = completed
+
+    def challenge_completed(self, code: str) -> bool:
+        return self.completed
 
     def submit_flag(self, code: str, flag: str) -> SubmitResult:
         self.calls.append((code, flag))
@@ -83,7 +87,7 @@ def test_schema_filtering() -> None:
     bootstrap_names = {item["function"]["name"] for item in tool_schemas("bootstrap")}
     assert "conclude_fact" in bootstrap_names and "complete_project" not in bootstrap_names
     reason_names = {item["function"]["name"] for item in tool_schemas("reason")}
-    assert {"complete_project", "declare_intent", "noop"} <= reason_names
+    assert {"complete_project", "declare_intent", "declare_intents", "noop"} <= reason_names
     assert "conclude_fact" not in reason_names
     with pytest.raises(ValueError):
         tool_schemas("other")
@@ -195,14 +199,14 @@ def test_graph_and_platform_tools(tmp_path: Path, graph_env) -> None:
         tools.dispatch("bash", "not-a-dict")
 
 
-def test_submit_flag_starts_challenge_when_not_started(tmp_path: Path, graph_env) -> None:
+def test_submit_flag_not_started_does_not_start_env(tmp_path: Path, graph_env) -> None:
     graph, _ = graph_env
     platform = FakePlatform(correct=True, not_started_once=True)
     tools = make_tools(tmp_path, graph, platform=platform)
-    result = json.loads(call(tools, "submit_flag", flag="flag{test}"))
-    assert result["correct"] is True
-    assert platform.started == ["ch1"]
-    assert len(platform.calls) == 2
+    with pytest.raises(ToolError, match="platform error"):
+        call(tools, "submit_flag", flag="flag{test}")
+    assert platform.started == []
+    assert len(platform.calls) == 1
 
 
 def test_submit_flag_without_platform(tmp_path: Path, graph_env) -> None:
@@ -236,7 +240,7 @@ def test_conclude_fact_normal_and_complete(tmp_path: Path, graph_env) -> None:
 
 def test_conclude_fact_with_completion(tmp_path: Path, graph_env) -> None:
     graph, _ = graph_env
-    tools = make_tools(tmp_path, graph)
+    tools = make_tools(tmp_path, graph, platform=FakePlatform(completed=True))
     content = json.loads(
         call(
             tools,
@@ -252,7 +256,7 @@ def test_conclude_fact_with_completion(tmp_path: Path, graph_env) -> None:
 
 def test_conclude_fact_self_completion(tmp_path: Path, graph_env) -> None:
     graph, _ = graph_env
-    tools = make_tools(tmp_path, graph)
+    tools = make_tools(tmp_path, graph, platform=FakePlatform(completed=True))
     content = json.loads(
         call(
             tools,
@@ -264,6 +268,62 @@ def test_conclude_fact_self_completion(tmp_path: Path, graph_env) -> None:
     )
     assert content["completion"]["project"]["status"] == "completed"
     assert content["completion"]["intent"]["from"] == ["f001"]
+
+
+def test_complete_requires_platform_confirmation(tmp_path: Path, graph_env) -> None:
+    graph, _ = graph_env
+    tools = make_tools(tmp_path, graph, platform=FakePlatform(completed=False))
+    with pytest.raises(ToolError, match="not confirmed"):
+        call(
+            tools,
+            "conclude_fact",
+            description="I think it is solved",
+            complete_from=["f001"],
+            complete_description="claimed",
+        )
+    assert graph.get_project("ch1")["project"]["status"] == "active"
+    assert graph.get_project("ch1")["intents"][0]["to"] is None
+    content = json.loads(call(tools, "conclude_fact", description="fact without completion"))
+    assert content["completion"] is None
+
+
+def test_reason_complete_requires_platform_confirmation(tmp_path: Path, graph_env) -> None:
+    graph, _ = graph_env
+    graph.conclude_intent("ch1", "i001", "w1", "fact one")
+    tools = make_tools(tmp_path, graph, task_kind="reason", intent_id=None, platform=FakePlatform(completed=False))
+    with pytest.raises(ToolError, match="not confirmed"):
+        call(tools, "complete_project", from_facts=["f001"], description="done")
+    assert graph.get_project("ch1")["project"]["status"] == "active"
+
+
+def test_declare_intents_multiple(tmp_path: Path, graph_env) -> None:
+    graph, _ = graph_env
+    graph.conclude_intent("ch1", "i001", "w1", "fact one")
+    tools = make_tools(tmp_path, graph, task_kind="reason", intent_id=None, platform=FakePlatform())
+    with pytest.raises(ToolError):
+        call(tools, "declare_intents", intents=[])
+    with pytest.raises(ToolError):
+        call(tools, "declare_intents", intents=[{"from_facts": [], "description": "x"}])
+    with pytest.raises(ToolError):
+        call(tools, "declare_intents", intents=[{"from_facts": ["f001"], "description": "x"}] * 5)
+    with pytest.raises(ToolError):
+        call(tools, "declare_intents", intents=["bad"])
+    with pytest.raises(ToolError):
+        call(tools, "declare_intents", intents=[{"from_facts": ["f001"], "description": ""}])
+    result = json.loads(
+        call(
+            tools,
+            "declare_intents",
+            intents=[
+                {"from_facts": ["f001"], "description": "branch A"},
+                {"from_facts": ["f001"], "description": "branch B"},
+            ],
+        )
+    )
+    assert len(result["intents"]) == 2
+    assert {item["description"] for item in result["intents"]} == {"branch A", "branch B"}
+    assert all(item["status"] == "unclaimed" for item in result["intents"])
+    assert tools.final_action == "declare"
 
 
 def test_release_intent(tmp_path: Path, graph_env) -> None:
@@ -300,7 +360,7 @@ def test_reason_tools(tmp_path: Path, graph_env) -> None:
 def test_reason_complete_and_graph_error(tmp_path: Path, graph_env) -> None:
     graph, _ = graph_env
     graph.conclude_intent("ch1", "i001", "w1", "fact one")
-    tools = make_tools(tmp_path, graph, task_kind="reason", intent_id=None)
+    tools = make_tools(tmp_path, graph, task_kind="reason", intent_id=None, platform=FakePlatform(completed=True))
     with pytest.raises(ToolError, match="graph error"):
         call(tools, "complete_project", from_facts=["f999"], description="bad")
     result = json.loads(call(tools, "complete_project", from_facts=["f001"], description="done"))
