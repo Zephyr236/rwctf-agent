@@ -16,6 +16,7 @@ pre-test environment and the real competition only changes injected configuratio
 - `docs/anti-cheat.md` — 反作弊检测标准。
 - `docs/comment-policy.md` — 注释规范。
 - `docs/mistake-ledger.md` — 重复犯错记录（运行数据分析维护，Agent 5 的依据）。
+- `docs/observations.md` — 每次测评运行中的观察记录与待修复项（含 ctr-2 发现的完成校验问题）。
 - `browser-use-cyber-arena.md` — 开发智能体在 interactive 测试环境用 browser-use 操作平台的操作手册
   （参赛智能体运行时不使用 browser-use）。
 

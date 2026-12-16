@@ -1,0 +1,69 @@
+# 运行观察与待办（Observations）
+
+本文件记录每次测评运行中观察到的现象、证据与待修复项；本轮运行结束后统一分析、修复、补测试并更新
+`docs/mistake-ledger.md`。
+
+## 2026-12-16 ctr-2 容器内测评（attempt `01a27d12-5169-708d-bdf6-300961c6a4be`，窗口 60 分钟）
+
+容器：`--memory=5g --memory-swap=6g --cpus=4 --network host`，镜像 `rwctf-agent:dev`（提交 `fb49e77`），
+运行入口 `scripts/run_attempt.py --minutes 60 --run-id ctr-2`。
+
+### OBS-ctr2-01（高）完成判定未校验平台确认，误把未解出的题标为 completed
+
+- **现象**：04:35 UTC，`逆向工程 01` 的 reason 任务调用 `complete_project`，图上项目变成 `completed`
+  （facts 23→29 阶段；该题 facts=3，完成边 `i002` worker `solver-01a21652-…-0`）。
+- **证据**：
+  - 完成边文字本身写着「尚未解出 flag；已确认协议为 RSA 密钥交换 + SHA256 派生 + RC4 + Mux + SOCKS5……从而恢复
+    rwctf{...}」；
+  - 平台 `GET /openapi/v1/challenges` 返回该题 `is_completed=False, correct_flag_count=0, flag_count=1`。
+- **根因**：任务提示词要求“只有平台 submit 正确才 complete”，但 `complete_project` /
+  `conclude_fact(complete_from=…)` 没有程序层校验；调度者只看图上 `completed` 就认为已解出并停止该题 solver，
+  会浪费一道题。
+- **修复方向**：
+  - 完成工具执行前通过 runner 侧平台代理查询该题的平台状态（`is_completed` / `correct_flag_count`），平台未确认时
+    拒绝 `complete` 并返回错误给模型；
+  - 调度者/运行结束统计判定“已解出”以平台状态（或平台确认记录）为准，不只信图上 completed；
+  - 补测试：未通过平台确认时 `complete_project` 被拒绝；平台确认后才允许完成。
+
+### OBS-ctr2-02（中）Dispatcher 模型请求被 solver 请求挤占，多次超时沿用旧分配
+
+- **现象**：04:23:51、04:28:06 两次 `reuse previous allocation (invalid or failed model output)`；容器日志
+  `dispatcher model error: model gateway unreachable: timed out`（Dispatcher 调用超时 180s）。
+- **证据**：网关 `max_concurrency=8`，10 个 solver 持续占满 8 个并发；同时探针看到网关累计 151+ 请求、138+ 完成、
+  0 错误；Dispatcher 的请求在网关信号量后排队超过 180s。04:30 后恢复。
+- **修复方向**：给 Dispatcher 保留优先通道（例如独立配额/优先队列），或为调度请求预留一个并发位；
+  状态里向 Dispatcher 显示网关并发与排队情况。
+
+### OBS-ctr2-03（中）出现 `env_start_by_solver` 事件 ×4
+
+- **现象**：04:30:49、04:31:14、04:31:28 等时间出现 `env_start_by_solver`（solver 通过 submit 代理触发了
+  `/start`）。
+- **说明**：只应由 Dispatcher 控制环境；solver 的提交代理在遇到 `challenge_not_started` 时会自动补 start。
+  需要核查为什么已启动的题提交时仍返回 not_started，以及是否要允许 solver 触发 start，避免绕过环境控制。
+- **修复方向**：排查平台 challenge started 状态与 Dispatcher start 的关系；限制或明确记录自动 start 行为。
+
+### OBS-ctr2-04（中）资源利用率：内存/CPU 大量空闲，瓶颈在模型并发与 bootstrap 阶段
+
+- **实测（04:33 UTC，运行约 14 分钟）**：
+  - 在线环境 3/3 已用；solver 10 个（每题 1 个），RSS 合计约 307MB（每约 31MB）；
+  - 容器内存 781MB / 5120MB（15%），可用 4.86GB，swap 0，OOM 0；
+  - CPU 约 0.87 核 / 4 核（docker 87.25% 单核百分比），load 0.33；
+  - 网关 387 请求 / 379 完成 / 0 错误 / 10 重试，8 并发常满。
+- **原因**：bootstrap 阶段每题只有 1 个可认领 Intent，多开 solver 无并行收益；模型并发上限 8 成为实际瓶颈；
+  5 道无环境槽位的在线题 solver 只能读题面/附件。
+- **修复方向**：实测上游可承受后调高网关并发；等 reason/explore 产生多 Intent 后再加 solver；考虑 bootstrap 时段
+  为无环境在线题少派人或尽快轮换环境；把“内存安全阀可新增数量”和“网关排队数”展示给 Dispatcher。
+
+### OBS-ctr2-05（低）HTTP 服务客户端断开时打印 BrokenPipeError 回溯
+
+- 容器日志里偶发 `BrokenPipeError: [Errno 32] Broken pipe` 回溯（本地 Graph/网关/代理服务写回响应时对方已断开）；
+  不影响结果，属于日志噪音；可在服务器处理器里静默处理。
+
+## 此前 live-1 汇总（已完成修复的部分）
+
+- 环境 API 客户端超时（wait=30 vs 30s）导致 start/close 误判：已把默认超时改为 90s，结果以平台状态核对。
+- solver 原来能直接拿到平台 token 调 `/challenges/start|close`：已改为 runner 侧 Platform Proxy 代提交，
+  solver 环境白名单过滤。
+- 固定内存预留 2GB + 256MB/solver 过保守：已改动态预留（上限 8%，256–1024MB）+ 实测 RSS 估算；
+  cgroup 可用内存扣除可回收缓存；新增 swap/OOM 展示与 OOM 优先级（solver `oom_score_adj=500`，主进程 `-500`）。
+- `spawn_blocked` 重复触发：已把安全阀可新增数量显示给 Dispatcher（本轮观察）。
