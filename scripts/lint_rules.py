@@ -235,19 +235,28 @@ def _lint_ctr5_rules(relpath: str, text: str) -> list[dict[str, Any]]:
                 "adaptive concurrency must debounce 429 decreases within a time window",
             )
         )
-    if (
-        relpath in ("arena/runner.py", "arena/solver/worker.py")
-        and "ModelClient(" in text
-        and "priority=True" not in text
-    ):
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L024-priority-model-client",
-                "dispatcher/reason model client must request a priority gateway slot",
+    if relpath == "arena/runner.py":
+        dispatcher_priority = re.search(r"model_client\s*=\s*ModelClient\([\s\S]{0,200}?priority=True", text)
+        if "ModelClient(" in text and not dispatcher_priority:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L024-priority-model-client",
+                    "dispatcher ModelClient must request a priority gateway slot (priority=True)",
+                )
             )
-        )
+    if relpath == "arena/solver/worker.py":
+        reason_priority = re.search(r"reason_model_client\s*=\s*ModelClient\([\s\S]{0,200}?priority=True", text)
+        if "ModelClient(" in text and not reason_priority:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L024-priority-model-client",
+                    "reason ModelClient must request a priority gateway slot (priority=True)",
+                )
+            )
     if relpath == "arena/solver/worker.py" and ("_reason_graph_summary" not in text or "len(text) > 400" not in text):
         violations.append(
             _violation(

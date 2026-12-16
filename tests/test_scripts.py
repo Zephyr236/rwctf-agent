@@ -529,11 +529,21 @@ def test_lint_source_ctr5_new_rules() -> None:
     assert "L024-priority-model-client" in {
         item["rule"] for item in lint_rules.lint_source("arena/runner.py", "ModelClient(x)\n")
     }
-    good_worker = "ModelClient(x, priority=True)\n_reason_graph_summary = 1\nif len(text) > 400: pass\n"
+    good_worker = (
+        "reason_model_client = ModelClient(\n    x, priority=True\n)\n"
+        "_reason_graph_summary = 1\nif len(text) > 400: pass\n"
+    )
     rules = {item["rule"] for item in lint_rules.lint_source("arena/solver/worker.py", good_worker)}
     assert "L024-priority-model-client" not in rules and "L025-reason-summary-truncation" not in rules
+    bad_worker = "reason_model_client = ModelClient(x)\n_reason_graph_summary = 1\nif len(text) > 400: pass\n"
+    assert "L024-priority-model-client" in {
+        item["rule"] for item in lint_rules.lint_source("arena/solver/worker.py", bad_worker)
+    }
     assert "L025-reason-summary-truncation" in {
-        item["rule"] for item in lint_rules.lint_source("arena/solver/worker.py", "ModelClient(x, priority=True)\n")
+        item["rule"]
+        for item in lint_rules.lint_source(
+            "arena/solver/worker.py", "reason_model_client = ModelClient(x, priority=True)\n"
+        )
     }
     assert "L026-sticky-env-protection" in {
         item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", "def tick(self): pass\n")
