@@ -270,7 +270,7 @@ def test_hosted_profile_runs_without_browser_use(tmp_path: Path, model_server: M
     )
     assert report["status"] == "completed"
     assert report["total"] == 2 and report["solved"] == 2
-    assert not hasattr(config, "access_file")
+    assert report["platform_confirmed"] is True
 
 
 def test_runner_stopped_and_deadline(tmp_path: Path, model_server: ModelServer) -> None:

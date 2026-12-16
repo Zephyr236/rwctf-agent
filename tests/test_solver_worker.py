@@ -557,3 +557,19 @@ def test_reason_graph_summary_truncates_long_facts(tmp_path: Path, graph_env: Gr
     summary = worker._reason_graph_summary(detail)
     assert "…" in summary and len(summary) < 1000
     assert "f001" in summary
+
+
+def test_bootstrap_wrong_flag_records_rejection_and_keeps_active(tmp_path: Path, graph_env: GraphClient) -> None:
+    platform = FakePlatform(correct=False)
+    model = ScriptedModel(
+        [
+            tc("submit_flag", {"flag": "rwctf{wrong}"}),
+            tc("conclude_fact", {"description": "flag rwctf{wrong} rejected by platform; continue"}),
+        ]
+    )
+    cfg = make_cfg(tmp_path / "work", graph_env)
+    worker = SolverWorker(cfg, model_client=model, platform=platform, log=lambda _m: None)
+    assert worker.step() == "worked"
+    detail = graph_env.get_project("ch1")
+    assert detail["project"]["status"] == "active"
+    assert "rejected" in detail["facts"][-1]["description"]

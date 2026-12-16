@@ -92,6 +92,19 @@ def test_schema_filtering() -> None:
     reason_names = {item["function"]["name"] for item in tool_schemas("reason")}
     assert {"read_graph", "complete_project", "declare_intent", "declare_intents", "noop"} <= reason_names
     assert "conclude_fact" not in reason_names and "bash" not in reason_names and "submit_flag" not in reason_names
+    forbidden_reason = {
+        "bash",
+        "bash_output",
+        "kill_job",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "list_dir",
+        "hint_add",
+        "submit_flag",
+        "target_info",
+    }
+    assert reason_names.isdisjoint(forbidden_reason)
     with pytest.raises(ValueError):
         tool_schemas("other")
 
