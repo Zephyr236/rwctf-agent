@@ -1,5 +1,7 @@
 # 运行观察与待办（Observations）
 
+改进策略与验证实验设计见 `docs/improvement-plan.md`。本文件保留每次运行的现象、证据与待修复项。
+
 本文件记录每次测评运行中观察到的现象、证据与待修复项；本轮运行结束后统一分析、修复、补测试并更新
 `docs/mistake-ledger.md`。
 
