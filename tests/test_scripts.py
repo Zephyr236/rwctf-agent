@@ -424,7 +424,9 @@ def test_lint_source_solver_home_isolation_rule() -> None:
     assert "L014-solver-home-isolation" in {
         item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
     }
-    good_runner = 'BASE_ENV_KEYS = ("PATH", "LANG")\nstatus = "unverified_completed"\n"platform_confirmed": True\n'
+    good_runner = (
+        'BASE_ENV_KEYS = ("PATH", "LANG")\nstatus = "unverified_completed"\nx = {"platform_confirmed": True}\n'
+    )
     assert lint_rules.lint_source("arena/runner.py", good_runner) == []
     bad_alloc = "env = dict(self._env)\n"
     assert "L014-solver-home-isolation" in {
