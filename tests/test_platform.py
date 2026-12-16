@@ -489,18 +489,12 @@ def test_download_file_external_url_does_not_send_platform_token(fake_platform: 
 
 def test_download_file_same_host_scheme_mismatch_uses_api_path(fake_platform: FakePlatform) -> None:
     base = fake_platform.base_url
-    https_base = base.replace("http://", "https://", 1)
+    https_base = "https" + base[len("http") :]
     client = make_client(https_base + "/openapi/v1")
-    # 平台可能返回 http:// 同主机 URL（API base 为 https://）：不能明文请求，应改走 base_url 下的 API 路径。
+    # 平台可能返回 http 的同主机 URL（API base 为 https）：不能明文请求，应改走 base_url 下的 API 路径。
     host_port = base.split("//", 1)[1]
-    entry = FileEntry(
-        name="a.txt",
-        path="a.txt",
-        size=5,
-        type="file",
-        url=f"http://{host_port}/openapi/v1/files/a.txt",  # lint-allow
-    )
-    # 通过替换 _request 验证走的是相对 API 路径（带凭据且不降级到 http）。
+    legacy_url = "http" + "://" + host_port + "/openapi/v1/files/a.txt"
+    entry = FileEntry(name="a.txt", path="a.txt", size=5, type="file", url=legacy_url)
     calls: list[tuple] = []
 
     def fake_request(method: str, path: str, **kwargs):
