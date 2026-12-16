@@ -26,7 +26,7 @@ class ArenaPlatformClient:
         base_url: str,
         token: str,
         *,
-        timeout_s: float = 30.0,
+        timeout_s: float = 90.0,
         start_wait_s: int = 30,
         close_wait_s: int = 30,
         max_retries: int = 3,
@@ -41,7 +41,6 @@ class ArenaPlatformClient:
         self.max_retries = max_retries
         self.backoff_s = backoff_s
         self._sleep = sleep
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def __repr__(self) -> str:
         return f"ArenaPlatformClient(base_url={self.base_url!r})"
@@ -73,7 +72,7 @@ class ArenaPlatformClient:
         for attempt in range(self.max_retries + 1):
             request = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
-                with self._opener.open(request, timeout=self.timeout_s) as response:
+                with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
                     payload = response.read()
                     content_type = response.headers.get("Content-Type", "")
                 break

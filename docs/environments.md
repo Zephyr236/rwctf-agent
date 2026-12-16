@@ -128,16 +128,20 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
 | `ARENA_MODEL_NAME` | 是 | 模型名（必须在允许列表内） |
 | `ARENA_MODEL_BASE_URL` | 是 | 模型 API base URL（如 `https://amr-link.open-design.ai/v1`） |
 | `ARENA_MODEL_API_KEY` / `ARENA_MODEL_API_KEY_FILE` | 是（二选一） | 模型 key 或包含 key 的文件路径 |
-| `ARENA_ALLOWED_MODELS` | 否（默认仅当前模型名） | 允许列表（逗号分隔） |
+| `ARENA_ALLOWED_MODELS` | 是 | 允许列表（逗号分隔）；模型必须在该列表中 |
+| `ARENA_MODEL_TIMEOUT_S`、`ARENA_MODEL_MAX_CONCURRENCY`、`ARENA_MODEL_MAX_RETRIES`、`ARENA_MODEL_RETRY_BACKOFF_S` | 否 | 模型调用超时、并发上限、重试次数与退避参数（有默认值） |
 | `ARENA_MAX_ONLINE_ENVS` | 是 | 在线环境并发上限 |
 | `ARENA_ENV_DURATION_S` | 是 | 单题环境时长上限（秒） |
 | `ARENA_ATTEMPT_DURATION_S` | 是 | attempt 时长上限（秒） |
+| `ARENA_TARGET_PROXY` | 否 | 访问在线靶机的代理（如 `socks5h://...`）；runner 转成 solver 子进程的代理环境变量，runner 自身不走该代理 |
 | `ARENA_RESOURCE_PROBE` | 否（默认 `host`） | `host` / `cgroup` |
 | `ARENA_RUNS_DIR` | 否（默认 `runs`） | 运行产物目录 |
 | `ARENA_MODEL_TIMEOUT_S`、`ARENA_BOOTSTRAP_TIMEOUT_S`、`ARENA_EXPLORE_TIMEOUT_S`、`ARENA_REASON_TIMEOUT_S`、`ARENA_WRAP_TIMEOUT_S`、`ARENA_HEARTBEAT_INTERVAL_S`、`ARENA_MAX_TURNS`、`ARENA_BASH_AUTO_BG_S`、`ARENA_BASH_MAX_TIMEOUT_S`、`ARENA_IDLE_BACKOFF_S`、`ARENA_JOBS_LIMIT` | 否 | 运行时行为参数（有默认值） |
 | `ARENA_DISPATCH_INTERVAL_S`、`ARENA_DISPATCH_MODEL_TIMEOUT_S`、`ARENA_MEMORY_RESERVE_MB`、`ARENA_PER_SOLVER_MB`、`ARENA_ENV_RETRY_S`、`ARENA_CLOSE_GRACE_S` | 否 | Dispatcher 参数（有默认值） |
 
-运行期由 runner 额外向 solver 子进程注入：`ARENA_GRAPH_URL`、`ARENA_GATEWAY_URL`、`ARENA_ATTEMPT_DEADLINE`
-以及上面的超时/行为参数；模型 key 不会传给 solver 子进程。鉴权网络接入（如代理环境变量）由环境继承注入。
+运行期由 runner 额外向 solver 子进程注入：`ARENA_GRAPH_URL`、`ARENA_GATEWAY_URL`、`ARENA_PLATFORM_PROXY_URL`、
+`ARENA_ATTEMPT_DEADLINE` 以及上面的超时/行为参数；模型 key、平台 token（`ARENA_SOLVER_TOKEN`、
+`BENCHMARK_TOKEN` 等）不会传给 solver 子进程（solver 通过本地 Platform Proxy 提交 flag）。
+鉴权网络接入（如代理环境变量）由环境继承注入。
 
 换环境示例：只需设置/覆盖上述变量并（必要时）选择适配器；不需要修改核心代码。

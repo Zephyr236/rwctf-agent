@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -262,7 +262,6 @@ class GraphStore:
         goal: str,
         *,
         bootstrap_enabled: bool = True,
-        hints: list[Mapping[str, str]] | None = None,
     ) -> ProjectDetail:
         project_id = _text(project_id, "project_id")
         title = _text(title, "title")
@@ -284,14 +283,6 @@ class GraphStore:
                 "INSERT INTO facts(project_id, id, description, seq) VALUES (?, ?, ?, ?)",
                 (project_id, "goal", goal, 2),
             )
-            for hint in hints or []:
-                content = _text(hint.get("content"), "hint content")
-                creator = _text(hint.get("creator"), "hint creator")
-                hint_id = self._next_id(project_id, "hint", "h")
-                self._conn.execute(
-                    "INSERT INTO hints(project_id, id, content, creator, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (project_id, hint_id, content, creator, now_iso),
-                )
             bootstrap_id = self._next_id(project_id, "intent", "i")
             self._conn.execute(
                 "INSERT INTO intents(project_id, id, to_fact_id, description, creator, worker, "

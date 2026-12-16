@@ -14,33 +14,45 @@ from typing import Any
 from arena.config import DispatcherConfig
 from arena.resources import ResourceProbe
 
-SECRET_ENV_PREFIXES = ("ARENA_MODEL_API_KEY",)
-SECRET_ENV_NAMES = {"ARENA_MODEL_API_KEY", "ARENA_MODEL_API_KEY_FILE"}
+SAFE_ENV_KEYS = {
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "USER",
+    "SHELL",
+    "TERM",
+    "PYTHONPATH",
+    "ALL_PROXY",
+    "all_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "ARENA_GRAPH_URL",
+    "ARENA_GATEWAY_URL",
+    "ARENA_MODEL_NAME",
+    "ARENA_PLATFORM_PROXY_URL",
+    "ARENA_ATTEMPT_DEADLINE",
+    "ARENA_BOOTSTRAP_TIMEOUT_S",
+    "ARENA_EXPLORE_TIMEOUT_S",
+    "ARENA_REASON_TIMEOUT_S",
+    "ARENA_WRAP_TIMEOUT_S",
+    "ARENA_HEARTBEAT_INTERVAL_S",
+    "ARENA_MAX_TURNS",
+    "ARENA_BASH_AUTO_BG_S",
+    "ARENA_BASH_MAX_TIMEOUT_S",
+    "ARENA_IDLE_BACKOFF_S",
+    "ARENA_JOBS_LIMIT",
+    "ARENA_MODEL_TIMEOUT_S",
+}
 
 
-def _strip_secrets(env: Mapping[str, str]) -> dict[str, str]:
-    result: dict[str, str] = {}
-    for key, value in env.items():
-        if key in SECRET_ENV_NAMES or key.startswith(SECRET_ENV_PREFIXES):
-            continue
-        result[key] = value
-    return result
-
-
-def _rss_mb(pid: int, proc_root: Path = Path("/proc")) -> float:
-    try:
-        text = (proc_root / str(pid) / "status").read_text(encoding="utf-8")
-    except OSError:
-        return 0.0
-    for line in text.splitlines():
-        if line.startswith("VmRSS:"):
-            parts = line.split()
-            if len(parts) >= 2:
-                try:
-                    return float(parts[1]) / 1024.0
-                except ValueError:
-                    return 0.0
-    return 0.0
+def _filter_solver_env(env: Mapping[str, str]) -> dict[str, str]:
+    return {key: value for key, value in env.items() if key in SAFE_ENV_KEYS}
 
 
 @dataclass
@@ -73,9 +85,8 @@ class SolverAllocator:
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         popen_factory: Callable[..., Any] | None = None,
         sleep: Callable[[float], None] = time.sleep,
-        proc_root: Path = Path("/proc"),
     ) -> None:
-        self._env = _strip_secrets(solver_env)
+        self._env = _filter_solver_env(solver_env)
         self.python_executable = python_executable
         self.repo_root = Path(repo_root)
         self.work_root = Path(work_root)
@@ -87,7 +98,6 @@ class SolverAllocator:
         self._on_event = on_event
         self._popen = popen_factory or subprocess.Popen
         self._sleep = sleep
-        self._proc_root = proc_root
         self.active: dict[str, SolverHandle] = {}
         self._stopping: list[tuple[SolverHandle, float]] = []
         self._lanes: dict[str, int] = {}
@@ -186,7 +196,7 @@ class SolverAllocator:
                 "challenge": handle.challenge,
                 "lane": handle.lane,
                 "pid": handle.pid,
-                "rss_mb": round(_rss_mb(handle.pid, self._proc_root), 1),
+                "rss_mb": round(float(self.probe.process_rss_mb(handle.pid)), 1),
             }
             for handle in self.active.values()
         ]

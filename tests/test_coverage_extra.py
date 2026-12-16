@@ -112,8 +112,7 @@ def make_cfg(tmp_path: Path, client: GraphClient, **task_overrides) -> SolverRun
         graph_url=client.base_url,
         gateway_url="http://127.0.0.1:1/v1",
         model_name="m",
-        solver_api_base="http://127.0.0.1:1/openapi/v1",
-        solver_token="t",
+        platform_proxy_url="http://127.0.0.1:1",
         attempt_deadline=time.time() + 3600.0,
         task=task,
     )
@@ -139,8 +138,7 @@ def test_worker_main_deadline(monkeypatch, tmp_path: Path, graph: GraphClient) -
         "ARENA_GRAPH_URL": graph.base_url,
         "ARENA_GATEWAY_URL": "http://127.0.0.1:1/v1",
         "ARENA_MODEL_NAME": "m",
-        "ARENA_SOLVER_API_BASE": "http://127.0.0.1:1/openapi/v1",
-        "ARENA_SOLVER_TOKEN": "t",
+        "ARENA_PLATFORM_PROXY_URL": "http://127.0.0.1:1",
         "ARENA_ATTEMPT_DEADLINE": str(time.time() - 10),
     }
     for key, value in env.items():
@@ -208,7 +206,16 @@ def test_worker_bootstrap_concluded_returns_idle(tmp_path: Path, graph: GraphCli
     assert worker.step() == "idle"
 
 
-def test_worker_heartbeat_during_slow_model(tmp_path: Path, graph: GraphClient) -> None:
+def test_worker_heartbeat_during_slow_model(tmp_path: Path, graph: GraphClient, monkeypatch) -> None:
+    beats: list[int] = []
+    original_heartbeat = graph.heartbeat_intent
+
+    def counted_heartbeat(code: str, intent_id: str, worker: str):
+        beats.append(1)
+        return original_heartbeat(code, intent_id, worker)
+
+    monkeypatch.setattr(graph, "heartbeat_intent", counted_heartbeat)
+
     def slow(_messages):
         time.sleep(0.08)
         return tc("conclude_fact", {"description": "fact"})
@@ -219,6 +226,7 @@ def test_worker_heartbeat_during_slow_model(tmp_path: Path, graph: GraphClient) 
     )
     assert worker.step() == "worked"
     assert graph.get_project("ch1")["facts"][-1]["description"] == "fact"
+    assert len(beats) >= 2
 
 
 def test_worker_run_idle_wait_then_stop(tmp_path: Path, graph: GraphClient) -> None:
@@ -593,6 +601,7 @@ def test_config_validation_branches() -> None:
         "ARENA_MODEL_NAME": "m",
         "ARENA_MODEL_BASE_URL": "u",
         "ARENA_MODEL_API_KEY": "k",
+        "ARENA_ALLOWED_MODELS": "m",
         "ARENA_MAX_ONLINE_ENVS": "1",
         "ARENA_ENV_DURATION_S": "10",
         "ARENA_ATTEMPT_DURATION_S": "10",

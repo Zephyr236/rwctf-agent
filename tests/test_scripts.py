@@ -254,6 +254,10 @@ def test_parse_verdict_and_evaluate() -> None:
         {"pass": True, "violations": [{"severity": "low"}]},
     ]
     assert ci_agents.evaluate(results) is True
+    low = ci_agents.parse_verdict(
+        '{"pass": true, "violations": [{"file": "x", "line": 1, "rule": "r", "evidence": "e", "severity": "low"}]}'
+    )
+    assert low["pass"] is True and low["violations"]
     assert ci_agents.evaluate([{"pass": False, "violations": []}]) is False
     assert ci_agents.evaluate([{"pass": True, "violations": [{"severity": "high"}]}]) is False
 

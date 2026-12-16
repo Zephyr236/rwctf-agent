@@ -21,8 +21,8 @@ from arena.graph.store import (
     BOOTSTRAP_DESCRIPTION,
     GraphError,
 )
-from arena.platform.arena import ArenaPlatformClient
 from arena.platform.base import PlatformClient
+from arena.platform.proxy import SubmitProxyClient
 from arena.solver import prompts
 from arena.solver.runtime_config import SolverRuntimeConfig
 from arena.solver.tasks import Heartbeat, TaskOutcome, execute_task
@@ -48,7 +48,7 @@ class SolverWorker:
         self.cfg = cfg
         self.graph = graph or GraphClient(cfg.graph_url)
         self.model_client = model_client or ModelClient(cfg.gateway_url, cfg.model_name, timeout_s=cfg.model_timeout_s)
-        self.platform = platform if platform is not None else ArenaPlatformClient(cfg.solver_api_base, cfg.solver_token)
+        self.platform = platform if platform is not None else SubmitProxyClient(cfg.platform_proxy_url)
         self.stop_event = stop_event or threading.Event()
         self.clock = clock
         self.log = log

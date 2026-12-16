@@ -223,7 +223,9 @@ def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
     env = os.environ if environ is None else environ
     model_name = _required(env, "ARENA_MODEL_NAME")
     allowed_raw = env.get("ARENA_ALLOWED_MODELS", "").strip()
-    allowed = tuple(item.strip() for item in allowed_raw.split(",") if item.strip()) or (model_name,)
+    if not allowed_raw:
+        raise ConfigError("missing required environment variable ARENA_ALLOWED_MODELS")
+    allowed = tuple(item.strip() for item in allowed_raw.split(",") if item.strip())
     model = ModelConfig(
         name=model_name,
         base_url=_required(env, "ARENA_MODEL_BASE_URL"),

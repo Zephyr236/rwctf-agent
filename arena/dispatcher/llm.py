@@ -29,13 +29,7 @@ def _match_code(key: str, codes: Iterable[str]) -> str | None:
     key = key.strip()
     if not key:
         return None
-    code_list = list(codes)
-    if key in code_list:
-        return key
-    candidates = [code for code in code_list if code.startswith(key)]
-    if len(candidates) == 1:
-        return candidates[0]
-    return None
+    return key if key in set(codes) else None
 
 
 def _coerce_int(value: Any) -> int | None:
@@ -43,13 +37,6 @@ def _coerce_int(value: Any) -> int | None:
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except ValueError:
-            return None
     return None
 
 

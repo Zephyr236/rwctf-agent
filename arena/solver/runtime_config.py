@@ -19,8 +19,7 @@ class SolverRuntimeConfig:
     graph_url: str
     gateway_url: str
     model_name: str
-    solver_api_base: str
-    solver_token: str = field(repr=False)
+    platform_proxy_url: str
     attempt_deadline: float
     task: SolverConfig = field(default_factory=SolverConfig)
     model_timeout_s: float = 600.0
@@ -83,8 +82,7 @@ class SolverRuntimeConfig:
             graph_url=required("ARENA_GRAPH_URL"),
             gateway_url=required("ARENA_GATEWAY_URL"),
             model_name=required("ARENA_MODEL_NAME"),
-            solver_api_base=required("ARENA_SOLVER_API_BASE"),
-            solver_token=required("ARENA_SOLVER_TOKEN"),
+            platform_proxy_url=required("ARENA_PLATFORM_PROXY_URL"),
             attempt_deadline=number("ARENA_ATTEMPT_DEADLINE", 0.0),
             task=task,
             model_timeout_s=number("ARENA_MODEL_TIMEOUT_S", 600.0),

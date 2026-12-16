@@ -23,9 +23,12 @@ from arena.graph.server import GraphServer
 from arena.graph.store import GraphError, GraphStore
 from arena.platform.arena import ArenaPlatformClient
 from arena.platform.base import ChallengeMeta, PlatformClient, PlatformError
+from arena.platform.proxy import PlatformProxyServer
 from arena.resources import make_probe
 
 LOCAL_HOSTS = "127.0.0.1,localhost"
+BASE_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL", "TERM")
+PROXY_ENV_KEYS = ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy")
 
 
 def _utc_now() -> str:
@@ -77,15 +80,27 @@ def _merge_no_proxy(env: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def _solver_env(config: EnvConfig, *, graph_url: str, gateway_url: str, deadline: float) -> dict[str, str]:
-    env = dict(os.environ)
+def _solver_env(
+    config: EnvConfig,
+    *,
+    graph_url: str,
+    gateway_url: str,
+    platform_proxy_url: str,
+    deadline: float,
+    source_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    inherited = os.environ if source_env is None else source_env
+    env = {key: inherited[key] for key in BASE_ENV_KEYS if key in inherited}
+    target_proxy = inherited.get("ARENA_TARGET_PROXY", "").strip()
+    if target_proxy:
+        for key in PROXY_ENV_KEYS:
+            env[key] = target_proxy
     env.update(
         {
             "ARENA_GRAPH_URL": graph_url,
             "ARENA_GATEWAY_URL": gateway_url,
             "ARENA_MODEL_NAME": config.model.name,
-            "ARENA_SOLVER_API_BASE": config.solver_api_base,
-            "ARENA_SOLVER_TOKEN": config.solver_token,
+            "ARENA_PLATFORM_PROXY_URL": platform_proxy_url,
             "ARENA_ATTEMPT_DEADLINE": repr(deadline),
             "ARENA_BOOTSTRAP_TIMEOUT_S": str(config.solver.bootstrap_timeout_s),
             "ARENA_EXPLORE_TIMEOUT_S": str(config.solver.explore_timeout_s),
@@ -224,6 +239,7 @@ def run_attempt(
     store = GraphStore(run_dir / "graph.db")
     graph_server = GraphServer(store)
     gateway: ModelGateway | None = None
+    proxy_server: PlatformProxyServer | None = None
     dispatcher: Dispatcher | None = None
     allocator: SolverAllocator | None = None
     env_controller: OnlineEnvController | None = None
@@ -235,6 +251,8 @@ def run_attempt(
         gateway_url = gateway.start()
         model_client = ModelClient(gateway_url, config.model.name, timeout_s=config.model.timeout_s)
         platform_client = platform or ArenaPlatformClient(config.solver_api_base, config.solver_token)
+        proxy_server = PlatformProxyServer(platform_client, on_event=runlog)
+        platform_proxy_url = proxy_server.start()
         challenges = platform_client.list_challenges()
         if not challenges:
             raise RuntimeError("no challenges returned by the platform")
@@ -250,7 +268,13 @@ def run_attempt(
                 shutil.copytree(source, workdir, dirs_exist_ok=True)
 
         probe = make_probe(config.resource_probe)
-        solver_env = _solver_env(config, graph_url=graph_url, gateway_url=gateway_url, deadline=deadline)
+        solver_env = _solver_env(
+            config,
+            graph_url=graph_url,
+            gateway_url=gateway_url,
+            platform_proxy_url=platform_proxy_url,
+            deadline=deadline,
+        )
         allocator = SolverAllocator(
             solver_env=solver_env,
             python_executable=sys.executable,
@@ -322,6 +346,8 @@ def run_attempt(
             allocator.stop_all()
         if env_controller is not None:
             env_controller.close_all()
+        if proxy_server is not None:
+            proxy_server.stop()
         if gateway is not None:
             gateway.stop()
         graph_server.stop()

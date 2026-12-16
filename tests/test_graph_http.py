@@ -60,7 +60,7 @@ def test_health_settings_and_unknown_endpoint(service) -> None:
 
 def test_full_http_lifecycle(service) -> None:
     _server, _store, client, _clock = service
-    detail = client.create_project("ch1", "Title", "Origin", "Goal", hints=[{"content": "h", "creator": "dev"}])
+    detail = client.create_project("ch1", "Title", "Origin", "Goal")
     assert detail["project"]["id"] == "ch1"
     assert detail["project"]["bootstrap_enabled"] is True
     assert client.list_projects()[0]["fact_count"] == 2

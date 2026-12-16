@@ -41,7 +41,9 @@ def create(store: GraphStore, pid: str = "ch1") -> None:
 
 def test_create_project_initial_state() -> None:
     store, _ = make_store()
-    detail = store.create_project("ch1", "Title", "O", "G", hints=[{"content": "h1", "creator": "platform"}])
+    detail = store.create_project("ch1", "Title", "O", "G")
+    store.add_hint("ch1", "h1", "platform")
+    detail = store.get_project("ch1")
     assert detail.project.id == "ch1"
     assert detail.project.status == "active"
     assert [fact.id for fact in detail.facts] == ["origin", "goal"]
@@ -56,7 +58,7 @@ def test_create_project_initial_state() -> None:
     with pytest.raises(BadRequestError):
         store.create_project("ch2", "", "O", "G")
     with pytest.raises(BadRequestError):
-        store.create_project("ch3", "T", "O", "G", hints=[{"content": "", "creator": "x"}])
+        store.add_hint("ch1", "", "x")
 
 
 def test_intent_validation_and_bootstrap_uniqueness() -> None:
@@ -128,6 +130,38 @@ def test_unclaimed_intent_can_be_concluded_directly() -> None:
     fact, concluded = store.conclude_intent("ch1", intent.id, "worker-x", "result")
     assert fact.id == "f001"
     assert concluded.worker == "worker-x"
+
+
+def test_multi_source_intent_hyperedge() -> None:
+    store, _ = make_store()
+    create(store)
+    store.conclude_intent("ch1", "i001", "w1", "fact one")
+    intent = store.create_intent("ch1", ["origin", "f001"], "combine facts", "w1")
+    assert intent.from_facts == ("origin", "f001")
+    fact, concluded = store.conclude_intent("ch1", intent.id, "w1", "combined fact")
+    assert concluded.from_facts == ("origin", "f001")
+    data = store.export_dict("ch1")
+    entry = next(item for item in data["intents"] if item["id"] == intent.id)
+    assert entry["from"] == ["origin", "f001"] and entry["to"] == fact.id
+    completed = store.complete_project("ch1", ["origin", "f001", "f002"], "all facts support goal", "w1")
+    assert completed["intent"]["from"] == ["origin", "f001", "f002"]
+
+
+def test_facts_are_append_only_and_preserved() -> None:
+    store, _ = make_store()
+    create(store)
+    _, first = store.conclude_intent("ch1", "i001", "w1", "first fact")
+    assert first.to == "f001"
+    second_intent = store.create_intent("ch1", ["f001"], "second", "w1")
+    second_fact, _ = store.conclude_intent("ch1", second_intent.id, "w1", "second fact")
+    assert second_fact.id == "f002"
+    detail = store.get_project("ch1")
+    assert [(f.id, f.description) for f in detail.facts] == [
+        ("origin", "origin text"),
+        ("goal", "goal text"),
+        ("f001", "first fact"),
+        ("f002", "second fact"),
+    ]
 
 
 def test_reason_lease_lifecycle() -> None:
@@ -209,7 +243,9 @@ def test_list_projects_and_hints() -> None:
 
 def test_export_dict_and_yaml() -> None:
     store, _ = make_store()
-    detail = store.create_project("ch1", "Title", "Origin", "Goal", hints=[{"content": "hint", "creator": "dev"}])
+    store.create_project("ch1", "Title", "Origin", "Goal")
+    store.add_hint("ch1", "hint", "dev")
+    detail = store.get_project("ch1")
     data = store.export_dict("ch1")
     assert data["project"]["origin"] == "Origin"
     assert data["project"]["goal"] == "Goal"

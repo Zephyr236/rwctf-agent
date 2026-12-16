@@ -112,6 +112,7 @@ def test_gateway_forwards_and_records_usage(upstream: FakeUpstream) -> None:
         client = ModelClient(gateway.base_url, "test-model")
         response = client.chat([{"role": "user", "content": "ping"}], max_tokens=16, temperature=0)
         assert response["choices"][0]["message"]["content"] == "pong"
+        assert "test-upstream-key" not in json.dumps(response)
         assert upstream.requests[0]["max_tokens"] == 16
         assert upstream.headers_seen[0]["Authorization"] == "Bearer test-upstream-key"
         stats = gateway.stats.snapshot()
@@ -120,11 +121,15 @@ def test_gateway_forwards_and_records_usage(upstream: FakeUpstream) -> None:
         assert stats["total_tokens"] == 7
         assert stats["by_model"]["test-model"] == 1
         with urllib.request.urlopen(gateway.base_url + "/models", timeout=5) as response:
-            models = json.loads(response.read())
+            models_raw = response.read()
+            models = json.loads(models_raw)
         assert [item["id"] for item in models["data"]] == ["test-model", "other-model"]
+        assert b"test-upstream-key" not in models_raw
         with urllib.request.urlopen(gateway.base_url + "/health", timeout=5) as response:
-            health = json.loads(response.read())
+            health_raw = response.read()
+            health = json.loads(health_raw)
         assert health["status"] == "ok"
+        assert b"test-upstream-key" not in health_raw
         with pytest.raises(urllib.error.HTTPError) as info:
             urllib.request.urlopen(gateway.base_url + "/unknown", timeout=5)
         assert info.value.code == 404

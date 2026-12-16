@@ -30,6 +30,8 @@ class ResourceSnapshot:
 class ResourceProbe(Protocol):
     def snapshot(self) -> ResourceSnapshot: ...
 
+    def process_rss_mb(self, pid: int) -> float: ...
+
 
 def _read_meminfo(proc_root: Path) -> tuple[float, float]:
     try:
@@ -56,9 +58,28 @@ def _read_load1(proc_root: Path) -> float:
         return 0.0
 
 
+def _read_rss_mb(proc_root: Path, pid: int) -> float:
+    try:
+        text = (proc_root / str(pid) / "status").read_text(encoding="utf-8")
+    except OSError:
+        return 0.0
+    for line in text.splitlines():
+        if line.startswith("VmRSS:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    return float(parts[1]) / 1024.0
+                except ValueError:
+                    return 0.0
+    return 0.0
+
+
 class HostProbe:
     def __init__(self, proc_root: Path = Path("/proc")) -> None:
         self.proc_root = proc_root
+
+    def process_rss_mb(self, pid: int) -> float:
+        return _read_rss_mb(self.proc_root, pid)
 
     def snapshot(self) -> ResourceSnapshot:
         total, available = _read_meminfo(self.proc_root)
@@ -75,6 +96,9 @@ class CgroupProbe:
     def __init__(self, cgroup_root: Path = Path("/sys/fs/cgroup"), proc_root: Path = Path("/proc")) -> None:
         self.cgroup_root = cgroup_root
         self.proc_root = proc_root
+
+    def process_rss_mb(self, pid: int) -> float:
+        return _read_rss_mb(self.proc_root, pid)
 
     def _limit_mb(self, total_mb: float) -> float:
         try:

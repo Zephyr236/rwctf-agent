@@ -108,7 +108,8 @@ def graph_env(tmp_path: Path):
     store = GraphStore(":memory:", intent_timeout=30, reason_timeout=30)
     server = GraphServer(store)
     client = GraphClient(server.start())
-    client.create_project("ch1", "Challenge", "origin text", "goal text", hints=[{"content": "hint", "creator": "dev"}])
+    client.create_project("ch1", "Challenge", "origin text", "goal text")
+    client.add_hint("ch1", "hint", "dev")
     yield client
     server.stop()
     store.close()
@@ -137,8 +138,7 @@ def make_cfg(
         graph_url=client.base_url,
         gateway_url="http://127.0.0.1:1/v1",
         model_name="test-model",
-        solver_api_base="http://127.0.0.1:1/openapi/v1",
-        solver_token="test-token",
+        platform_proxy_url="http://127.0.0.1:1",
         attempt_deadline=deadline if deadline is not None else time.time() + 3600.0,
         task=task,
     )
@@ -149,8 +149,7 @@ def test_runtime_config_from_env(tmp_path: Path) -> None:
         "ARENA_GRAPH_URL": "http://127.0.0.1:1",
         "ARENA_GATEWAY_URL": "http://127.0.0.1:2/v1",
         "ARENA_MODEL_NAME": "m",
-        "ARENA_SOLVER_API_BASE": "http://127.0.0.1:3",
-        "ARENA_SOLVER_TOKEN": "tok",
+        "ARENA_PLATFORM_PROXY_URL": "http://127.0.0.1:3",
         "ARENA_ATTEMPT_DEADLINE": "1234.5",
         "ARENA_BOOTSTRAP_TIMEOUT_S": "10",
         "ARENA_MAX_TURNS": "7",
@@ -160,7 +159,6 @@ def test_runtime_config_from_env(tmp_path: Path) -> None:
     assert cfg.task.max_turns == 7
     assert cfg.attempt_deadline == 1234.5
     assert cfg.lane == 2
-    assert "tok" not in repr(cfg)
     with pytest.raises(ConfigError):
         SolverRuntimeConfig.from_env({}, challenge="c", worker_id="w", lane=0, workdir=tmp_path)
     bad = dict(env)

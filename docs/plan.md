@@ -275,6 +275,7 @@
   - hosted 正式赛环境：平台部署运行并注入 `BENCHMARK_TOKEN`、solver API 地址、模型配置；容器自动启动。
 - **参赛智能体运行时不需要 browser-use、不操作控制台、不调用 participant API**；这些只属于开发智能体在
   interactive 测试环境中的测试准备。
+- solver 子进程不持有平台 token：提交 flag 走 runner 侧的本地 Platform Proxy；环境开关仍只由 Dispatcher 控制。
 - 凭据只来自环境注入或环境指定的仓库外来源（不写死路径），绝不进 Git、图、prompt 或日志；
   attempt 的接入配置在启动 solver 进程时通过进程环境注入。
 - 具体字段和两个环境档案示例见 `docs/environments.md`。

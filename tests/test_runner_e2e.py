@@ -238,6 +238,22 @@ def test_runner_end_to_end(tmp_path: Path, model_server: ModelServer) -> None:
     assert any("run finished" in line for line in logs)
 
 
+def test_hosted_profile_runs_without_browser_use(tmp_path: Path, model_server: ModelServer) -> None:
+    from dataclasses import replace
+
+    config = replace(make_config(tmp_path, model_server.url), run_mode="hosted")
+    report = run_attempt(
+        config,
+        run_id="hosted",
+        platform=FakePlatform(),
+        log=lambda _m: None,
+        stop_event=threading.Event(),
+        poll_interval_s=0.05,
+    )
+    assert report["status"] in ("completed", "deadline")
+    assert report["total"] == 2
+
+
 def test_runner_stopped_and_deadline(tmp_path: Path, model_server: ModelServer) -> None:
     model_server.dispatcher_payload = {"solvers": {"c-online": 0, "c-offline": 0}, "envs": [], "reason": "none"}
     config = make_config(tmp_path, model_server.url)
@@ -290,3 +306,29 @@ def test_runner_minutes_override(tmp_path: Path, model_server: ModelServer) -> N
     assert report["status"] in ("deadline", "completed")
     assert report["elapsed_s"] < 10
     assert time.time() - start < 10
+
+
+def test_solver_env_injects_target_proxy_and_excludes_secrets(tmp_path: Path) -> None:
+    from arena.runner import _solver_env
+
+    config = make_config(tmp_path, "http://127.0.0.1:9")
+    env = _solver_env(
+        config,
+        graph_url="http://127.0.0.1:1",
+        gateway_url="http://127.0.0.1:2/v1",
+        platform_proxy_url="http://127.0.0.1:3",
+        deadline=123.0,
+        source_env={
+            "PATH": "/usr/bin",
+            "HOME": "/root",
+            "ARENA_MODEL_API_KEY": "secret-model-key",
+            "ARENA_SOLVER_TOKEN": "secret-solver-token",
+            "ARENA_TARGET_PROXY": "socks5h://user:pass@10.0.0.1:1080",
+        },
+    )
+    assert env["PATH"] == "/usr/bin" and env["HOME"] == "/root"
+    assert env["ALL_PROXY"] == "socks5h://user:pass@10.0.0.1:1080"
+    assert env["HTTP_PROXY"] == "socks5h://user:pass@10.0.0.1:1080"
+    assert "127.0.0.1" in env["NO_PROXY"]
+    assert "ARENA_MODEL_API_KEY" not in env and "ARENA_SOLVER_TOKEN" not in env
+    assert env["ARENA_PLATFORM_PROXY_URL"] == "http://127.0.0.1:3"

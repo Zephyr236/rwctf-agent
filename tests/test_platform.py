@@ -1,5 +1,7 @@
 import json
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -15,6 +17,7 @@ from arena.platform.base import (
     PlatformHTTPError,
     SubmitResult,
 )
+from arena.platform.proxy import PlatformProxyServer, SubmitProxyClient
 
 TOKEN = "test-platform-token"
 
@@ -331,3 +334,52 @@ def test_access_helpers(tmp_path: Path) -> None:
     bad.write_text("{oops", encoding="utf-8")
     with pytest.raises(ValueError):
         load_access_file(bad)
+
+
+def test_platform_proxy_and_submit_client() -> None:
+    class StubPlatform:
+        def __init__(self) -> None:
+            self.submits: list[tuple[str, str]] = []
+            self.starts: list[str] = []
+            self.fail_not_started = True
+            self.fail_hard = False
+
+        def submit_flag(self, code: str, flag: str) -> SubmitResult:
+            self.submits.append((code, flag))
+            if self.fail_hard:
+                raise PlatformError("boom")
+            if self.fail_not_started:
+                self.fail_not_started = False
+                raise PlatformHTTPError(409, '{"code":"challenge_not_started"}')
+            return SubmitResult(correct=True, message="ok", is_completed=True, correct_flag_count=1, total_flag_count=1)
+
+        def start_env(self, code: str) -> dict:
+            self.starts.append(code)
+            return {"unique_code": code, "container_status": "available"}
+
+    stub = StubPlatform()
+    events: list[tuple[str, dict]] = []
+    proxy = PlatformProxyServer(stub, on_event=lambda name, payload: events.append((name, payload)))
+    url = proxy.start()
+    try:
+        client = SubmitProxyClient(url)
+        result = client.submit_flag("c1", "flag{x}")
+        assert result.correct is True and result.is_completed is True
+        assert stub.starts == ["c1"]
+        assert len(stub.submits) == 2
+        assert any(name == "submit" for name, _ in events)
+        started = client.start_env("c2")
+        assert started["ok"] is True
+        assert stub.starts == ["c1", "c2"]
+        assert any(name == "env_start_by_solver" for name, _ in events)
+        with urllib.request.urlopen(url + "/health", timeout=5) as response:
+            assert json.loads(response.read())["status"] == "ok"
+        with pytest.raises(urllib.error.HTTPError) as info:
+            urllib.request.urlopen(url + "/nope", timeout=5)
+        assert info.value.code == 404
+        stub.fail_hard = True
+        with pytest.raises(PlatformHTTPError) as info:
+            client.submit_flag("c1", "flag{y}")
+        assert info.value.status == 502
+    finally:
+        proxy.stop()

@@ -39,7 +39,8 @@ def graph_env(tmp_path: Path):
     server = GraphServer(store)
     base_url = server.start()
     client = GraphClient(base_url)
-    client.create_project("ch1", "Challenge", "origin text", "goal text", hints=[{"content": "hint", "creator": "dev"}])
+    client.create_project("ch1", "Challenge", "origin text", "goal text")
+    client.add_hint("ch1", "hint", "dev")
     client.heartbeat_intent("ch1", "i001", "w1")
     yield client, store
     server.stop()

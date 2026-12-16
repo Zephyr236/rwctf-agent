@@ -108,7 +108,6 @@ class _GraphHandler(BaseHTTPRequestHandler):
                 body.get("origin"),
                 body.get("goal"),
                 bootstrap_enabled=bool(body.get("bootstrap_enabled", True)),
-                hints=body.get("hints"),
             )
             self._send(200, detail.to_dict())
             return

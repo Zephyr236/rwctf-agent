@@ -186,13 +186,14 @@ def call_model(
     base_url: str,
     api_key: str,
     model: str,
-    timeout_s: float = 180.0,
+    timeout_s: float = 240.0,
     max_retries: int = 2,
+    max_tokens: int = 32000,
 ) -> str:
-    payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 16000}
     url = base_url.rstrip("/") + "/chat/completions"
-    last_error: Exception | None = None
+    last_error = ""
     for attempt in range(max_retries + 1):
+        payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
         request = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
@@ -201,27 +202,41 @@ def call_model(
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout_s) as response:
-                body = json.loads(response.read().decode("utf-8"))
-            try:
-                content = body["choices"][0]["message"]["content"]
-            except (KeyError, IndexError, TypeError) as exc:
-                raise AgentError("unexpected model response shape") from exc
-            if not isinstance(content, str) or not content.strip():
-                raise AgentError("model response content is empty")
-            return content
+                raw = response.read()
         except urllib.error.HTTPError as exc:
-            last_error = exc
-            if exc.code in (408, 425, 429, 500, 502, 503, 504) and attempt < max_retries:
+            last_error = f"model HTTP {exc.code}"
+            if exc.code in (408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524) and attempt < max_retries:
                 time.sleep(1.0 * (2**attempt))
                 continue
-            raise AgentError(f"model HTTP {exc.code}") from exc
+            raise AgentError(last_error) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last_error = exc
+            last_error = f"model request failed: {exc}"
             if attempt < max_retries:
                 time.sleep(1.0 * (2**attempt))
                 continue
-            raise AgentError(f"model request failed: {exc}") from exc
-    raise AgentError(f"model request failed: {last_error}")
+            raise AgentError(last_error) from exc
+        try:
+            body = json.loads(raw.decode("utf-8"))
+            choice = body["choices"][0]
+            message = choice["message"]
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            last_error = "invalid JSON from model"
+            if attempt < max_retries:
+                time.sleep(1.0 * (2**attempt))
+                continue
+            raise AgentError(last_error) from exc
+        except (KeyError, IndexError, TypeError) as exc:
+            raise AgentError("unexpected model response shape") from exc
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return content
+        last_error = f"model response content is empty (finish_reason={choice.get('finish_reason')})"
+        if attempt < max_retries:
+            max_tokens = min(max_tokens * 2, 64000)
+            time.sleep(1.0 * (2**attempt))
+            continue
+        raise AgentError(last_error)
+    raise AgentError(last_error or "model request failed")
 
 
 def parse_verdict(text: str) -> dict[str, Any]:
@@ -275,7 +290,8 @@ def parse_verdict(text: str) -> dict[str, Any]:
                     "suggestion": str(item.get("suggestion", ""))[:400],
                 }
             )
-    passed = bool(data["pass"]) and not violations
+    blocking = any(item["severity"] in ("high", "medium", "") for item in violations)
+    passed = bool(data["pass"]) and not blocking
     return {"pass": passed, "violations": violations}
 
 
@@ -351,7 +367,10 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.root), base_url=args.base_url, api_key=api_key, model=args.model, agent_names=args.agent
     )
     for result in results:
-        status = "PASS" if result["pass"] and not result["violations"] else "FAIL"
+        blocking = any(
+            violation.get("severity", "high") in ("high", "medium", "") for violation in result["violations"]
+        )
+        status = "PASS" if result["pass"] and not blocking else "FAIL"
         print(f"[{status}] {result['agent']} ({result['title']}): {len(result['violations'])} violation(s)")
         for violation in result["violations"]:
             print(

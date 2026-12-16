@@ -56,7 +56,8 @@
   - 文件：`read_file`、`write_file`、`edit_file`、`list_dir`；只能访问自己的工作目录。
   - 网络：按环境注入的网络接入方式（直连或代理，如代理环境变量）直接访问在线靶机地址；
     不假设具体网络形态，不经过本地转发端口或额外中间层。
-  - 平台：`submit_flag(flag)`（平台校验并返回结果）；题面/附件副本在启动时已在工作目录。
+  - 平台：`submit_flag(flag)`（经 runner 侧平台代理提交并返回平台校验结果）；题面/附件副本在启动时已在工作目录。
+    solver 子进程不持有平台 token，不能直接调用平台的环境管理接口。
   - 图：`read_graph`、`hint_add`、`conclude`、`release`、`complete`、`declare_intent`。
 - 解出判定：只有平台 `submit_flag` 返回正确才算解出；正确 → 写「flag 已通过平台校验」Fact 并 `complete`；
   错误 → 写「flag X 被平台拒绝」Fact 继续探索。多 flag 题以平台确认全部 flag 为准。
@@ -81,6 +82,7 @@
   - heartbeat：未认领/超时时抢占为 `worker`；已是自己则续约；被别人占用返回 409。
   - release：仅当前 `worker` 可释放；释放后立刻回到未认领。
   - conclude：原子：新建 Fact、设 `to`/`concluded_at`、保留 `worker`；已结论 Intent 不可再改。
+    未认领的 Intent 可直接 conclude（`worker` 记为调用方），也允许已被认领且调用方就是当前 worker 的 Intent。
   - complete：创建指向 `goal` 的完成边、`status=completed`、清空 reason 租约。
   - reopen：撤销完成边、追加纠错 Fact + `external_feedback` 边、`status=active`。
   - hint；读写时执行心跳超时清理；导出 YAML/JSON（title、origin、goal、hints、facts、intents）。
@@ -105,6 +107,8 @@
   - hosted 环境：平台部署运行并注入 `BENCHMARK_TOKEN`、solver API 地址、模型配置等，进程自动启动。
 - **参赛智能体运行时不需要 browser-use、不操作控制台、不调用 participant API**；这些操作只属于开发智能体在
   interactive 测试环境中的测试准备。
+- 平台 token 只存在于 runner/Dispatcher 进程；solver 通过本地 Platform Proxy 提交 flag（代理负责
+  `challenge_not_started` 时补 start），环境开关仍由 Dispatcher 统一控制。
 - solver API 的 base URL、鉴权方式、字段细节由适配器处理，不写死在核心。
 - 凭据只来自环境注入或环境指定的仓库外来源（不写死路径），不进 Git、不进图、不进 prompt、不进日志；
   attempt 的接入配置在启动 solver 进程时通过进程环境注入。

@@ -81,6 +81,15 @@ def test_cgroup_probe_invalid_cpu_and_missing_files(tmp_path: Path) -> None:
     assert snap.cpu_count >= 1
 
 
+def test_process_rss_mb(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    write(proc / "meminfo", "MemTotal: 1048576 kB\nMemAvailable: 524288 kB\n")
+    write(proc / "2525" / "status", "Name:\tpython\nVmRSS:\t  20480 kB\n")
+    assert HostProbe(proc_root=proc).process_rss_mb(2525) == pytest.approx(20.0)
+    assert HostProbe(proc_root=proc).process_rss_mb(9999) == 0.0
+    assert CgroupProbe(cgroup_root=tmp_path / "cg", proc_root=proc).process_rss_mb(2525) == pytest.approx(20.0)
+
+
 def test_make_probe() -> None:
     assert isinstance(make_probe("host"), HostProbe)
     assert isinstance(make_probe("cgroup"), CgroupProbe)

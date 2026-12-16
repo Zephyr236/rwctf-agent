@@ -35,6 +35,12 @@ def test_load_valid_config(tmp_path: Path) -> None:
     assert config.dispatcher.interval_s == 75.0
 
 
+def test_hosted_run_mode_config(tmp_path: Path) -> None:
+    config = load_env_config(valid_env(tmp_path, ARENA_RUN_MODE="hosted"))
+    assert config.run_mode == "hosted"
+    assert config.validate() is None
+
+
 def test_public_view_hides_secrets(tmp_path: Path) -> None:
     config = load_env_config(valid_env(tmp_path))
     view = config.public_view()
@@ -82,9 +88,9 @@ def test_model_must_be_allowed(tmp_path: Path) -> None:
         load_env_config(valid_env(tmp_path, ARENA_ALLOWED_MODELS="another-model"))
 
 
-def test_allowed_models_default_to_model(tmp_path: Path) -> None:
-    config = load_env_config(valid_env(tmp_path, ARENA_ALLOWED_MODELS=""))
-    assert config.model.allowed_models == ("test-model",)
+def test_allowed_models_are_required(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError):
+        load_env_config(valid_env(tmp_path, ARENA_ALLOWED_MODELS=""))
 
 
 def test_invalid_numbers_and_modes(tmp_path: Path) -> None:

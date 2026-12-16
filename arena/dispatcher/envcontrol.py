@@ -69,22 +69,30 @@ class OnlineEnvController:
             for code, rec in self._states.items():
                 rec.desired = code in wanted_set
             for code in wanted:
+                self._ensure(code).desired = True
+            now = self.clock()
+            for code, rec in list(self._states.items()):
+                if rec.status == "ready":
+                    if code not in wanted_set:
+                        self._schedule_close_locked(code, "not desired")
+                    elif rec.started_at is not None and now - rec.started_at >= self.env_duration_s:
+                        rec.status = "expired"
+                        self._schedule_close_locked(code, "expired")
+                elif rec.status == "close_failed" and now >= rec.retry_after:
+                    self._schedule_close_locked(code, "retry close")
+            active = sum(
+                1 for rec in self._states.values() if rec.status in ("ready", "starting", "closing", "close_failed")
+            )
+            free_slots = max(0, self.max_online - active)
+            for code in wanted:
+                if free_slots <= 0:
+                    break
                 rec = self._ensure(code)
-                rec.desired = True
-                now = self.clock()
-                if rec.status == "ready" and rec.started_at is not None and now - rec.started_at >= self.env_duration_s:
-                    rec.status = "expired"
-                    self._schedule_close_locked(code, "expired")
-                    continue
                 if rec.status in ("ready", "starting", "closing", "expired"):
                     continue
                 if rec.status in ("idle", "failed") and now >= rec.retry_after:
                     self._start_locked(code)
-            for code, rec in self._states.items():
-                if code in wanted_set:
-                    continue
-                if rec.status == "ready":
-                    self._schedule_close_locked(code, "not desired")
+                    free_slots -= 1
 
     def _start_locked(self, code: str) -> None:
         rec = self._ensure(code)
@@ -109,7 +117,7 @@ class OnlineEnvController:
         close_now = False
         with self._lock:
             rec = self._ensure(code)
-            if rec.status != "starting":  # pragma: no cover - state changed meanwhile
+            if rec.status != "starting":
                 return
             if rec.desired:
                 rec.status = "ready"
@@ -140,11 +148,15 @@ class OnlineEnvController:
             error = str(exc)[:200]
         with self._lock:
             rec = self._ensure(code)
-            rec.status = "idle"
-            rec.started_at = None
-            rec.retry_after = self.clock() + self.retry_s
             if error:
+                rec.status = "close_failed"
                 rec.last_error = error
+                rec.retry_after = self.clock() + self.retry_s
+            else:
+                rec.status = "idle"
+                rec.started_at = None
+                rec.retry_after = self.clock() + self.retry_s
+                rec.last_error = ""
             self._emit("env_stop", {"code": code, "reason": reason, "error": error})
 
     def state_view(self) -> dict[str, dict[str, Any]]:

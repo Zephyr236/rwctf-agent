@@ -66,8 +66,15 @@ def test_parse_allocation_types_and_fallbacks() -> None:
         online_codes=["c"],
         max_envs=1,
     )
-    assert result["solvers"] == {"c": 3, "d": 2}
+    assert result["solvers"] == {}
     assert result["envs"] == []
+    strict = parse_allocation(
+        json.dumps({"solvers": {"c": 3, "d": "2", "e": 2.0, "f": 0}}),
+        codes=["c", "d", "e", "f"],
+        online_codes=[],
+        max_envs=1,
+    )
+    assert strict["solvers"] == {"c": 3, "f": 0}
     assert (
         parse_allocation(json.dumps({"solvers": {"c": 1}, "envs": "bad"}), codes=["c"], online_codes=["c"], max_envs=1)
         is None
@@ -78,8 +85,8 @@ def test_parse_allocation_types_and_fallbacks() -> None:
         online_codes=["ch1-abc"],
         max_envs=1,
     )
-    assert prefix["solvers"] == {"ch1-abc": 1}
-    assert prefix["envs"] == ["ch1-abc"]
+    assert prefix["solvers"] == {}
+    assert prefix["envs"] == []
     assert prefix["reason"] == ""
 
 
@@ -237,6 +244,19 @@ def test_env_controller_sync_lifecycle() -> None:
     assert any(event[0] == "env_stop" for event in events)
 
 
+def test_env_controller_swap_closes_before_starting() -> None:
+    platform = FakeEnvPlatform()
+    controller = OnlineEnvController(platform, max_online=1, env_duration_s=30.0, retry_s=0.05, spawn_threads=False)
+    controller.reconcile(["a"])
+    assert platform.starts == ["a"]
+    controller.reconcile(["b"])
+    assert platform.closes == ["a"]
+    assert platform.starts == ["a", "b"]
+    view = controller.state_view()
+    assert view["a"]["status"] == "idle" and view["b"]["status"] == "ready"
+    assert sum(1 for item in view.values() if item["status"] == "ready") == 1
+
+
 def test_env_controller_failures_and_retry() -> None:
     platform = FakeEnvPlatform()
     platform.start_error = PlatformError("busy")
@@ -264,7 +284,14 @@ def test_env_controller_failures_and_retry() -> None:
     platform.close_error = PlatformError("close failed")
     controller.reconcile([])
     view = controller.state_view()
-    assert view["a"]["status"] == "idle" and "close failed" in view["a"]["last_error"]
+    assert view["a"]["status"] == "close_failed" and "close failed" in view["a"]["last_error"]
+    platform.close_error = None
+    controller.reconcile(["b"])
+    assert platform.starts == ["a", "a"]
+    clock.advance(6.0)
+    controller.reconcile(["b"])
+    view = controller.state_view()
+    assert view["a"]["status"] == "idle" and view["b"]["status"] == "ready"
     assert any(event[0] == "env_start_failed" for event in events)
 
 
@@ -348,9 +375,13 @@ class FakePopen:
 class FakeProbe:
     def __init__(self, available_mb: float = 4096.0) -> None:
         self.available_mb = available_mb
+        self.rss: dict[int, float] = {}
 
     def snapshot(self) -> ResourceSnapshot:
         return ResourceSnapshot(total_mb=8192.0, available_mb=self.available_mb, cpu_count=4, load1=0.1, source="fake")
+
+    def process_rss_mb(self, pid: int) -> float:
+        return self.rss.get(pid, 0.0)
 
 
 def make_allocator(
@@ -375,7 +406,18 @@ def make_allocator(
     )
     clock_obj = clock() if isinstance(clock, type) else clock
     allocator = SolverAllocator(
-        solver_env={"ARENA_MODEL_API_KEY": "top-secret", "ARENA_MODEL_API_KEY_FILE": "/x", "KEEP": "1"},
+        solver_env={
+            "ARENA_MODEL_API_KEY": "top-secret",
+            "ARENA_MODEL_API_KEY_FILE": "/x",
+            "ARENA_SOLVER_TOKEN": "solver-secret",
+            "ARENA_SOLVER_TOKEN_FILE": "/y",
+            "ARENA_SOLVER_API_BASE": "http://127.0.0.1:9",
+            "BENCHMARK_TOKEN": "bench-secret",
+            "KEEP": "1",
+            "PATH": "/usr/bin",
+            "ARENA_GRAPH_URL": "http://127.0.0.1:1",
+            "ARENA_MODEL_NAME": "m",
+        },
         python_executable="python-test",
         repo_root=Path("/repo"),
         work_root=tmp_path / "work",
@@ -397,8 +439,19 @@ def test_allocator_spawn_env_and_paths(tmp_path: Path) -> None:
     assert allocator.running_counts() == {"a": 1, "b": 1}
     call = popen.calls[0]
     env = call["kwargs"]["env"]
-    assert "ARENA_MODEL_API_KEY" not in env and "ARENA_MODEL_API_KEY_FILE" not in env
-    assert env["KEEP"] == "1"
+    for forbidden in (
+        "ARENA_MODEL_API_KEY",
+        "ARENA_MODEL_API_KEY_FILE",
+        "ARENA_SOLVER_TOKEN",
+        "ARENA_SOLVER_TOKEN_FILE",
+        "ARENA_SOLVER_API_BASE",
+        "BENCHMARK_TOKEN",
+    ):
+        assert forbidden not in env
+    assert "KEEP" not in env
+    assert env["PATH"] == "/usr/bin"
+    assert env["ARENA_GRAPH_URL"] == "http://127.0.0.1:1"
+    assert env["ARENA_MODEL_NAME"] == "m"
     assert env["PYTHONPATH"].startswith("/repo")
     assert "arena.solver.worker" in call["cmd"]
     assert "--worker-id" in call["cmd"] and "solver-a-0" in call["cmd"]
@@ -444,10 +497,7 @@ def test_allocator_reap_stats_and_hard_kill(tmp_path: Path) -> None:
     allocator, events, _ = make_allocator(tmp_path, popen=popen, probe=probe, clock=clock, close_grace_s=0.2)
     allocator.reconcile({"a": 1}, set())
     proc = popen.procs[0]
-    proc_root = tmp_path / "proc"
-    (proc_root / str(proc.pid)).mkdir(parents=True)
-    (proc_root / str(proc.pid) / "status").write_text("Name:\tx\nVmRSS:\t  20480 kB\n", encoding="utf-8")
-    allocator._proc_root = proc_root
+    probe.rss[proc.pid] = 20.0
     stats = allocator.stats()
     assert stats[0]["rss_mb"] == 20.0
     proc._rc = 0
