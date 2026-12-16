@@ -424,7 +424,7 @@ def test_lint_source_solver_home_isolation_rule() -> None:
     assert "L014-solver-home-isolation" in {
         item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
     }
-    good_runner = 'BASE_ENV_KEYS = ("PATH", "LANG")\n'
+    good_runner = 'BASE_ENV_KEYS = ("PATH", "LANG")\nstatus = "unverified_completed"\n"platform_confirmed": True\n'
     assert lint_rules.lint_source("arena/runner.py", good_runner) == []
     bad_alloc = "env = dict(self._env)\n"
     assert "L014-solver-home-isolation" in {
@@ -473,7 +473,10 @@ def test_lint_source_secret_scrub_and_initial_concurrency_rules() -> None:
     assert "L018-runner-secret-scrub" in {
         item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
     }
-    good_runner = 'BASE_ENV_KEYS = ("PATH",)\ndef _scrub_runtime_secrets():\n    pass\nARENA_SOLVER_TOKEN = 1\n'
+    good_runner = (
+        'BASE_ENV_KEYS = ("PATH",)\ndef _scrub_runtime_secrets():\n    pass\nARENA_SOLVER_TOKEN = 1\n'
+        'status = "unverified_completed"\n"platform_confirmed": True\n'
+    )
     rules = {item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)}
     assert "L018-runner-secret-scrub" not in rules
     bad_alloc = 'env["HOME"] = "x"\nenv["TMPDIR"] = "y"\n'
@@ -565,3 +568,22 @@ def test_lint_dockerfile_toolchain_rule(tmp_path: Path) -> None:
     good.write_text("FROM scratch\n", encoding="utf-8")
     rules = {item["rule"] for item in lint_rules.lint_repo(tmp_path)}
     assert "L027-image-ctf-toolchain" in rules
+
+
+def test_lint_platform_token_and_unverified_completion_rules() -> None:
+    bad_arena = "headers = self._headers(True)\n"
+    assert "L028-platform-token-same-origin" in {
+        item["rule"] for item in lint_rules.lint_source("arena/platform/arena.py", bad_arena)
+    }
+    good_arena = "same_origin = True\nheaders = self._headers(True, include_auth=same_origin)\n"
+    assert "L028-platform-token-same-origin" not in {
+        item["rule"] for item in lint_rules.lint_source("arena/platform/arena.py", good_arena)
+    }
+    bad_runner = "status = graph_status\n"
+    assert "L029-unverified-completion" in {
+        item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
+    }
+    good_runner = 'status = "unverified_completed"\n"platform_confirmed": True\n'
+    assert "L029-unverified-completion" not in {
+        item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)
+    }

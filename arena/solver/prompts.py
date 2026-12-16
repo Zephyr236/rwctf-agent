@@ -41,8 +41,8 @@ def bootstrap_prompt(origin: str, goal: str, hints_json: str, graph_yaml: str, t
 {graph_yaml}
 
 结束时必须调用 conclude_fact：
-- 如果已解出：description 写关键结论（包含 flag 与平台校验结果），并传 `complete_from=["self"]`（表示用刚写入的
-  这条 Fact 完成项目）和 complete_description。
+- 如果已解出：description 写关键结论与平台校验结果（不要写 flag 明文，避免答案长期留在运行产物中），
+  并传 `complete_from=["self"]`（表示用刚写入的这条 Fact 完成项目）和 complete_description。
 - 如果时间快到或确实无法继续：description 写你已确认的最关键客观发现（即使是初步进展）。
 - 每完成一轮清晰验证或遇到硬阻塞就尽早 conclude_fact，不要拖到超时；不要过早放弃。
 - 分析途中发现独立子问题/分支时，随时用 declare_intent / declare_intents 创建新 Intent（这不会结束当前任务）。

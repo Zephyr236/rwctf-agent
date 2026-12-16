@@ -37,6 +37,7 @@ def _utc_now() -> str:
 
 
 def _safe_relpath(path: str) -> Path:
+    """把平台返回的附件路径规整为 staging 内安全相对路径；剔除 .. 等段防止目录穿越。"""
     parts = [part for part in Path(path).parts if part not in ("/", "", ".", "..")]
     if not parts:
         return Path("unnamed")
@@ -198,7 +199,11 @@ def _snapshot_view(probe: ResourceProbe) -> dict[str, object]:
 
 
 def _scrub_runtime_secrets() -> None:
-    """从 runner 进程环境中移除平台/模型凭据，避免 solver 通过 /proc/1/environ 读取并使用。"""
+    """从 runner 环境变量中移除平台/模型凭据，避免被 solver 子进程继承。
+
+    容器内 solver 以非 root uid 运行（/proc/1/environ 仅 root 可读），同时从 os.environ 清除；注意
+    os.environ.pop 不会改写内核对初始 /proc/1/environ 内存块，隔离依赖非 root 权限边界。
+    """
     for key in (
         "ARENA_SOLVER_TOKEN",
         "ARENA_SOLVER_TOKEN_FILE",

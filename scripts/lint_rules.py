@@ -286,6 +286,24 @@ def _lint_ctr5_rules(relpath: str, text: str) -> list[dict[str, Any]]:
                     "Dockerfile must default ARENA_SOLVER_UID=1000",
                 )
             )
+    if relpath == "arena/platform/arena.py" and ("same_origin" not in text or "include_auth=same_origin" not in text):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L028-platform-token-same-origin",
+                "platform token headers must only be sent to same-origin URLs",
+            )
+        )
+    if relpath == "arena/runner.py" and ("unverified_completed" not in text or "platform_confirmed" not in text):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L029-unverified-completion",
+                "report must mark graph-completed without platform confirmation as unverified",
+            )
+        )
     if relpath == "arena/dispatcher/loop.py" and (
         "_sticky_envs" not in text or "_safe_hint" in text or "has_worker" not in text
     ):

@@ -269,5 +269,5 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 症状 / 问题：`download_file` 对 `entry.url` 的绝对外部 URL 也带 `Authorization`/`BENCHMARK_TOKEN`；`platform_completed` 为 None 时 `_collect_results` 直接沿用图状态，`solved` 可能把未确认的图状态算成已解出。
 - 修复：已修：`ArenaPlatformClient._request` 仅在目标与 base_url 同源时发送 token 头；`_collect_results` 在平台状态不可用时把 completed 记为 `unverified_completed`，report 新增 `platform_confirmed`；`ModelConfig.extra_headers` 设 repr=False。
 - 测试：tests/test_platform.py::test_download_file_external_url_does_not_send_platform_token；tests/test_runner_e2e.py hosted profile 断言 completed 且不依赖 access/browser。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L028-platform-token-same-origin（arena.py 必须含 same_origin 且 include_auth=same_origin）；L029-unverified-completion（runner 必须含 unverified_completed 与 platform_confirmed；正反例见 tests/test_scripts.py::test_lint_platform_token_and_unverified_completion_rules）。
 - 状态：fixed

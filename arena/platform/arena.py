@@ -52,6 +52,8 @@ class ArenaPlatformClient:
         return f"ArenaPlatformClient(base_url={self.base_url!r})"
 
     def _headers(self, has_body: bool, *, include_auth: bool = True) -> dict[str, str]:
+        # 平台接受标准 Authorization: Bearer 与自定义 BENCHMARK_TOKEN 两种凭据头，双发以兼容 hosted 注入。
+        # include_auth=False 用于非同源绝对 URL（附件可能托管在第三方/CDN），避免把平台凭据发到外部主机。
         headers: dict[str, str] = {}
         if include_auth:
             headers["Authorization"] = f"Bearer {self._token}"
@@ -73,6 +75,7 @@ class ArenaPlatformClient:
         url = path if absolute else self.base_url + path
         base_parts = urllib.parse.urlsplit(self.base_url)
         url_parts = urllib.parse.urlsplit(url)
+        # 凭据隔离边界：仅向与平台 API 同源（scheme+host:port 一致）的 URL 附带 token 头。
         same_origin = (base_parts.scheme, base_parts.netloc) == (url_parts.scheme, url_parts.netloc)
         if params:
             query = {key: value for key, value in params.items() if value is not None}
