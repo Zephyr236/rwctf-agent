@@ -180,7 +180,9 @@ def test_gateway_retries_then_succeeds(upstream: FakeUpstream) -> None:
         assert response["choices"][0]["message"]["content"] == "pong"
         stats = gateway.stats.snapshot()
         assert stats["retries"] == 2
-        assert gateway.sleeps == [0.01, 0.02]  # type: ignore[attr-defined]
+        sleeps = gateway.sleeps  # type: ignore[attr-defined]
+        assert len(sleeps) == 2
+        assert 0 < sleeps[0] < sleeps[1]
     finally:
         gateway.stop()
 

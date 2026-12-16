@@ -150,6 +150,11 @@ def test_worker_main_deadline(monkeypatch, tmp_path: Path, graph: GraphClient) -
         worker_module.main(["--challenge", "ch1", "--lane", "0", "--worker-id", "wmain", "--workdir", str(tmp_path)])
         == 0
     )
+    detail = graph.get_project("ch1")
+    assert [fact["id"] for fact in detail["facts"]] == ["origin", "goal"]
+    bootstrap = next(item for item in detail["intents"] if item["id"] == "i001")
+    assert bootstrap["worker"] is None
+    assert bootstrap["to"] is None
 
 
 def test_worker_graph_export_errors_release(tmp_path: Path, graph: GraphClient) -> None:
