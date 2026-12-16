@@ -44,7 +44,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 症状 / 问题：逆向工程 01 在 04:35 未提交 flag 就被 reason 调用 `complete_project` 标为 completed；平台 `is_completed=False`，报告 solved=2 与平台 1/10 不一致，该题此后无 solver。
 - 根因：`complete_project` / `conclude_fact(complete_from=…)` 只靠提示词约束；调度与报告直接信图上 completed。
 - 证据：`docs/observations.md` OBS-ctr2-01；ctr-2 `graph.db` 中 i002→goal 描述自述“尚未解出 flag”；平台查询结果。
-- 修复：已修：SolverTools 完成前调用 `_require_platform_completed`（经 `/status` 代理查询平台 is_completed）；Dispatcher 通过 solved_provider 用平台确认集合；report 以平台确认状态统计（图误完成记为 unverified_completed）。
+- 修复：已修：SolverTools 完成前调用 `_require_platform_completed`（经 `/status` 代理查询平台 is_completed）；Dispatcher 只使用 solved_provider 返回的平台确认集合（不再回退图状态）；report 以平台确认状态统计（图误完成记为 unverified_completed）。
 - 测试：tests/test_solver_tools.py::test_complete_requires_platform_confirmation、test_reason_complete_requires_platform_confirmation；tests/test_runner_e2e.py（完成前先 submit_flag）；tests/test_dispatcher.py::test_dispatcher_solved_provider_and_gateway_metrics。
 - lint 规则：无法静态检测（由行为测试覆盖）。
 - 状态：fixed
@@ -58,7 +58,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：`docs/observations.md` OBS-ctr2-03/08；ctr-2 runlog；Fact f002（漏洞利用02）记录直接 POST proxy `/start`。
 - 修复：已修：删除 PlatformProxyServer `/start` 与 submit 自动补 start；删除 SubmitProxyClient.start_env 与 SolverTools 自动 start 重试；只保留 `/submit` 与 `/status`（完成查询）。
 - 测试：tests/test_solver_tools.py::test_submit_flag_not_started_does_not_start_env；tests/test_platform.py::test_platform_proxy_and_submit_client（/start 返回 404、不触发 start）。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L010-solver-env-start（禁止 solver 面向的 proxy/tools 出现 start_env 或 /start；正反例见 tests/test_scripts.py::test_lint_source_new_regression_rules）。
 - 状态：fixed
 
 ### M-003 环境频繁切换（30 分钟到期 + 无粘性）
@@ -82,7 +82,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：`docs/observations.md` OBS-ctr2-07；`arena/dispatcher/allocator.py` `_memory_allows` / `memory_view`。
 - 修复：已修：`_memory_allows` 改为 `available >= reserve + per_solver`（现有 solver 占用已在 available 中扣除，不再乘 active）。
 - 测试：tests/test_env_allocator.py::test_allocator_memory_gate（active=1 时仍可追加；avail<reserve+per 时拦截）；test_allocator_dynamic_memory_gate。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L011-memory-gate-double-count（禁止 allocator 中出现 per_solver × len(self.active) 模式；正反例同 test_scripts）。
 - 状态：fixed
 
 ### M-005 Challenge Graph 并行度低（reason 单 Intent）
@@ -129,6 +129,18 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 根因：HTTP handler 写回客户端已断开连接；Dispatcher 线程遍历共享字典时被并发修改，日志未带 traceback。
 - 证据：`docs/observations.md` OBS-ctr2-05/10；`/tmp/ctr2.log`。
 - 修复：已修：graph/gateway/proxy 三个 HTTP handler 捕获 BrokenPipe/ConnectionReset；Dispatcher `_loop` 意外异常事件附带 traceback。
-- 测试：下一轮运行日志验证 0 BrokenPipe 行、0 dispatcher unexpected error；dispatcher_error 事件含 traceback。
-- lint 规则：无法静态检测（由运行验证覆盖）。
+- 测试：tests/test_scripts.py::test_lint_source_new_regression_rules（L012/L013 正反例）；下一轮运行日志验证 0 BrokenPipe 行、0 dispatcher unexpected error。
+- lint 规则：L012-broken-pipe（arena 中包含 self.wfile.write 的文件必须处理 BrokenPipeError）；L013-dispatcher-traceback（dispatcher unexpected error 分支必须记录 traceback）。
+- 状态：fixed
+
+### M-009 solver 共享 HOME/TMPDIR（隔离边界）
+
+- 日期：2026-12-16
+- 来源：CI LLM 审查（agent2 INV-6）
+- 症状 / 问题：solver 进程继承 runner 的 HOME/TMPDIR，多个 solver 可经共享家目录/临时目录交换或读取文件，违反“只共享在线环境与图”。
+- 根因：BASE_ENV_KEYS 透传 HOME/TMPDIR，allocator 未按 solver 覆盖。
+- 证据：`arena/runner.py` BASE_ENV_KEYS；`arena/dispatcher/allocator.py` `_spawn`。
+- 修复：已修：runner 不再继承 HOME/TMPDIR；allocator 为每个 solver 设 `HOME=workdir`、`TMPDIR=workdir/.tmp`。
+- 测试：tests/test_env_allocator.py::test_allocator_spawn_env_and_paths；tests/test_runner_e2e.py::test_solver_env_injects_target_proxy_and_excludes_secrets。
+- lint 规则：无法静态检测（由行为测试覆盖）。
 - 状态：fixed

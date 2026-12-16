@@ -344,7 +344,8 @@ def test_solver_env_injects_target_proxy_and_excludes_secrets(tmp_path: Path) ->
             "ARENA_TARGET_PROXY": "socks5h://user:pass@10.0.0.1:1080",
         },
     )
-    assert env["PATH"] == "/usr/bin" and env["HOME"] == "/root"
+    assert env["PATH"] == "/usr/bin"
+    assert "HOME" not in env and "TMPDIR" not in env
     assert env["ALL_PROXY"] == "socks5h://user:pass@10.0.0.1:1080"
     assert env["HTTP_PROXY"] == "socks5h://user:pass@10.0.0.1:1080"
     assert "127.0.0.1" in env["NO_PROXY"]

@@ -311,6 +311,18 @@ def make_dispatcher(
     ]
     allocator = allocator or StubAllocator()
     env = env or StubEnvController()
+    if solved_provider is None:
+
+        def solved_provider() -> set[str]:
+            found: set[str] = set()
+            for challenge in challenges:
+                try:
+                    if client.get_project(challenge.code)["project"]["status"] == "completed":
+                        found.add(challenge.code)
+                except GraphError:
+                    continue
+            return found
+
     events: list[tuple[str, dict]] = []
 
     def _runlog(name: str, payload: dict) -> None:

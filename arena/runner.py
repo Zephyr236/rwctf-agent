@@ -28,7 +28,7 @@ from arena.platform.proxy import PlatformProxyServer
 from arena.resources import ResourceProbe, make_probe
 
 LOCAL_HOSTS = "127.0.0.1,localhost"
-BASE_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL", "TERM")
+BASE_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "USER", "SHELL", "TERM")
 PROXY_ENV_KEYS = ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy")
 
 

@@ -90,6 +90,47 @@ def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
             for name, pattern in TEST_FORBIDDEN_PATTERNS:
                 if pattern.search(line):
                     violations.append(_violation(relpath, index, f"L004-{name}", "forbidden pattern in tests"))
+    if relpath in ("arena/platform/proxy.py", "arena/solver/tools.py"):
+        start_pattern = re.compile(r"\bstart_env\b|['\"]/start['\"]")
+        for index, line in enumerate(lines, start=1):
+            if "# lint-allow" in line:
+                continue
+            if start_pattern.search(line):
+                violations.append(
+                    _violation(
+                        relpath,
+                        index,
+                        "L010-solver-env-start",
+                        "solver-facing proxy/tools must not expose or call env start",
+                    )
+                )
+    if relpath == "arena/dispatcher/allocator.py":
+        double_count = re.search(r"per_solver[^\n]*\*\s*\(?\s*len\(\s*self\.active", text)
+        if double_count:
+            line = text[: double_count.start()].count("\n") + 1
+            violations.append(
+                _violation(
+                    relpath,
+                    line,
+                    "L011-memory-gate-double-count",
+                    "memory gate must not multiply per-solver estimate by active solver count",
+                )
+            )
+    if relpath.startswith("arena/") and "self.wfile.write" in text and "BrokenPipeError" not in text:
+        line = next((i for i, item in enumerate(lines, start=1) if "self.wfile.write" in item), 1)
+        violations.append(
+            _violation(
+                relpath,
+                line,
+                "L012-broken-pipe",
+                "HTTP writer must catch BrokenPipeError/ConnectionResetError",
+            )
+        )
+    if relpath == "arena/dispatcher/loop.py" and "dispatcher unexpected error" in text and "traceback" not in text:
+        line = next((i for i, item in enumerate(lines, start=1) if "dispatcher unexpected error" in item), 1)
+        violations.append(
+            _violation(relpath, line, "L013-dispatcher-traceback", "dispatcher unexpected errors must record traceback")
+        )
     if len(lines) > FILE_LINE_LIMIT:
         violations.append(
             _violation(relpath, 1, "L005-file-length", f"file has {len(lines)} lines > {FILE_LINE_LIMIT}")

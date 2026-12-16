@@ -318,6 +318,8 @@ def test_allocator_spawn_env_and_paths(tmp_path: Path) -> None:
         assert forbidden not in env
     assert "KEEP" not in env
     assert env["PATH"] == "/usr/bin"
+    assert env["HOME"] == str(tmp_path / "work" / "a" / "lane-0")
+    assert env["TMPDIR"] == str(tmp_path / "work" / "a" / "lane-0" / ".tmp")
     assert env["ARENA_GRAPH_URL"] == "http://127.0.0.1:1"
     assert env["ARENA_MODEL_NAME"] == "m"
     assert env["PYTHONPATH"].startswith("/repo")

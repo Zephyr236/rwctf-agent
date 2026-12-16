@@ -142,6 +142,11 @@ class SolverAllocator:
             str(workdir),
         ]
         env = dict(self._env)
+        # 每个 solver 拥有独立的 HOME/TMPDIR，避免通过共享家目录交换或读取文件（INV-6）。
+        tmp_dir = workdir / ".tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        env["HOME"] = str(workdir)
+        env["TMPDIR"] = str(tmp_dir)
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = str(self.repo_root) + (os.pathsep + existing if existing else "")
         # start_new_session 让 solver 与 bash 子任务同属一个进程组，停止时整组清理。

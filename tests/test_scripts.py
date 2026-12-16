@@ -382,3 +382,25 @@ def test_model_config_no_secret_leak_in_public_view(tmp_path: Path) -> None:
     config: EnvConfig = load_env_config(valid_env(tmp_path))
     text = json.dumps(config.public_view())
     assert "test-model-key" not in text and "test-solver-token" not in text
+
+
+def test_lint_source_new_regression_rules() -> None:
+    bad_proxy = 'path == "/start"\nclient.start_env("c1")\n'
+    rules = {item["rule"] for item in lint_rules.lint_source("arena/platform/proxy.py", bad_proxy)}
+    assert "L010-solver-env-start" in rules
+    assert lint_rules.lint_source("arena/platform/proxy.py", 'path == "/status"\n') == []
+    bad_gate = "required = reserve + per_solver * (len(self.active) + 1)\n"
+    assert "L011-memory-gate-double-count" in {
+        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_gate)
+    }
+    assert lint_rules.lint_source("arena/dispatcher/allocator.py", "required = reserve + self._per_solver_mb()\n") == []
+    bad_server = "class H:\n    def send(self):\n        self.wfile.write(b'x')\n"
+    assert "L012-broken-pipe" in {item["rule"] for item in lint_rules.lint_source("arena/graph/server.py", bad_server)}
+    good_server = "try:\n    self.wfile.write(b'x')\nexcept BrokenPipeError:\n    pass\n"
+    assert lint_rules.lint_source("arena/graph/server.py", good_server) == []
+    bad_loop = 'log("dispatcher unexpected error: boom")\n'
+    assert "L013-dispatcher-traceback" in {
+        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", bad_loop)
+    }
+    good_loop = 'log("dispatcher unexpected error: boom")\nevent("x", {"traceback": tb})\n'
+    assert lint_rules.lint_source("arena/dispatcher/loop.py", good_loop) == []

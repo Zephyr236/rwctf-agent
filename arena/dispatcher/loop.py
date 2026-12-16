@@ -138,12 +138,14 @@ class Dispatcher:
                 gateway = health()
             except Exception:
                 gateway = None
-        platform_solved: set[str] | None = None
+        platform_solved: set[str] = set()
         if self.solved_provider is not None:
             try:
-                platform_solved = self.solved_provider()
+                provided = self.solved_provider()
             except Exception:
-                platform_solved = None
+                provided = None
+            if provided is not None:
+                platform_solved = set(provided)
         now = self.clock()
         state: dict[str, Any] = {
             "resources": resources,
@@ -157,11 +159,8 @@ class Dispatcher:
         }
         solved: set[str] = set()
         for challenge in self.challenges:
-            graph_state, completed, error = self._graph_state(challenge.code)
-            if platform_solved is not None:
-                is_solved = challenge.code in platform_solved
-            else:
-                is_solved = completed or challenge.is_completed
+            graph_state, _completed, error = self._graph_state(challenge.code)
+            is_solved = challenge.code in platform_solved
             if is_solved:
                 solved.add(challenge.code)
             entry: dict[str, Any] = {
