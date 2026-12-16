@@ -215,14 +215,18 @@ class ModelGateway:
     def _post_upstream(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """转发到上游 /chat/completions；HTTP 错误保留状态码，网络/解析错误统一返回 502 错误体。"""
         url = self.config.base_url.rstrip("/") + "/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.config.api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "rwctf-agent/1.0",
+        }
+        for name, value in self.config.extra_headers:
+            headers[name] = value
         request = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.config.api_key}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
+            headers=headers,
             method="POST",
         )
         try:

@@ -156,6 +156,31 @@
   06（网关并发写死 8 且 Dispatcher 不知情）、07（内存安全阀重复计数卡在 58）、08（环境频繁切换）、
   09（图并行度低：58 solver 仅 4 条可认领 Intent）、10（偶发字典遍历错误）。
 
+## 2026-12-16 ctr-3 容器内测评（attempt `01a27e42-a29c-7951-9eda-37f9a9a30738`，60 分钟）
+
+- 配置与 ctr-2 相同（5GB 内存+1GB swap、4 核、`ARENA_ENV_DURATION_S=1800`、默认超时 900/900），镜像含
+  提交 `36e72a4` 的全部修复。
+- 结果：`status=deadline`，elapsed≈3618s，**platform/图 completed 0/10**；facts 27（新增 7）；
+  intents 18（11 未结论、2 进行中、7 已结论，已结论全部 937–1271s 超时）；网关 250 请求 / 229 完成 /
+  0 错误 / 42 重试 / 194 万 tokens；容器结束资源正常（可用 5045MB、swap 0、OOM 0）。
+- **已验证修复有效**：
+  - `env_start_by_solver=0`（ctr-2 为 25）；
+  - `spawn_blocked=0`（ctr-2 为 15）；solver 最大活跃 11（ctr-2 为 59）；
+  - Dispatcher 状态读到网关指标并在调度理由中引用“在途 7/8、排队 13，不扩量”；
+  - reason 一次声明多条 Intent 生效：密码分析01、逆向工程01 各 5 条 Intent（4 条新分支）；
+  - `BrokenPipeError=0`（ctr-2 为 104）、`dispatcher unexpected error=0`（ctr-2 为 1）；
+  - 无 409/失联 Fact。
+- **本轮失败主因：上游模型服务严重拥堵/超时**（非调度失控）：
+  - Dispatcher 22 次决策中 9 次模型超时沿用旧分配（日志 9 条 timeout）；
+  - 宿主机用同一 key 直接测一条最简单请求也 71.8s 读超时；
+  - 60 分钟仅 229 次模型完成（ctr-2 为 2392 次），导致大量任务卡在 900s 超时收尾。
+- **新发现**：
+  - Dispatcher 模型超时会阻塞环境 reconcile：10:21:28 决定换环境，下一次 reconcile 等到 10:25:44 才执行，
+    新环境晚启动约 4 分钟（应把环境维持与 LLM 调用解耦）；
+  - 环境粘性只保护 working Intent：10:21 旧环境题无进行中 Intent（处于 bootstrap/reason），被允许轮换到
+    3 道新在线题；
+  - 任务超时仍集中在 900s（7 条全部超时）。
+
 ## 此前 live-1 汇总（已完成修复的部分）
 
 - 环境 API 客户端超时（wait=30 vs 30s）导致 start/close 误判：已把默认超时改为 90s，结果以平台状态核对。

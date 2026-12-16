@@ -124,3 +124,18 @@ def test_invalid_numbers_and_modes(tmp_path: Path) -> None:
         load_env_config(valid_env(tmp_path, ARENA_RESOURCE_PROBE="gpu"))
     with pytest.raises(ConfigError):
         load_env_config(valid_env(tmp_path, ARENA_MAX_ONLINE_ENVS="-1"))
+
+
+def test_extra_model_headers_config(tmp_path: Path) -> None:
+    env = valid_env(tmp_path)
+    env["ARENA_MODEL_EXTRA_HEADERS"] = '{"User-Agent": "rwctf-agent/1.0", "x-session": "abc"}'
+    cfg = load_env_config(env)
+    assert cfg.model.extra_headers == (("User-Agent", "rwctf-agent/1.0"), ("x-session", "abc"))
+    for raw in ("not-json", "[]", '{"X": 1}', '{"": "v"}'):
+        bad = dict(env)
+        bad["ARENA_MODEL_EXTRA_HEADERS"] = raw
+        try:
+            load_env_config(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"expected failure for {raw!r}")

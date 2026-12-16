@@ -51,8 +51,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ARENA_MODEL_API_KEY: ${{ secrets.ARENA_MODEL_API_KEY }}
-      ARENA_MODEL_BASE_URL: ${{ vars.ARENA_MODEL_BASE_URL || 'https://amr-link.open-design.ai/v1' }}
-      ARENA_MODEL_NAME: ${{ vars.ARENA_MODEL_NAME || 'deepseek-v4.1-flash-1214' }}
+      ARENA_MODEL_BASE_URL: ${{ vars.ARENA_MODEL_BASE_URL || 'https://opencode.ai/zen/go/v1' }}
+      ARENA_MODEL_NAME: ${{ vars.ARENA_MODEL_NAME || 'deepseek-v4.1-flash' }}
+      ARENA_MODEL_EXTRA_HEADERS: '{"User-Agent":"rwctf-agent-ci/1.0","x-opencode-session":"rwctf-agent-ci"}'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

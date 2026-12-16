@@ -95,6 +95,7 @@ def make_gateway(upstream: FakeUpstream, **overrides) -> ModelGateway:
         max_concurrency=overrides.get("max_concurrency", 2),
         max_retries=overrides.get("max_retries", 2),
         retry_backoff_s=overrides.get("retry_backoff_s", 0.01),
+        extra_headers=overrides.get("extra_headers", ()),
     )
 
     def fake_sleep(seconds: float) -> None:
@@ -115,6 +116,7 @@ def test_gateway_forwards_and_records_usage(upstream: FakeUpstream) -> None:
         assert "test-upstream-key" not in json.dumps(response)
         assert upstream.requests[0]["max_tokens"] == 16
         assert upstream.headers_seen[0]["Authorization"] == "Bearer test-upstream-key"
+        assert upstream.headers_seen[0]["User-Agent"] == "rwctf-agent/1.0"
         stats = gateway.stats.snapshot()
         assert stats["requests"] == 1
         assert stats["completed"] == 1
@@ -314,5 +316,17 @@ def test_gateway_priority_lane_and_health_metrics(upstream: FakeUpstream) -> Non
         assert health["stats"]["completed"] == 2
         assert health["stats"]["in_flight"] == 0
         assert health["stats"]["waiting"] == 0
+    finally:
+        gateway.stop()
+
+
+def test_gateway_sends_extra_headers(upstream: FakeUpstream) -> None:
+    gateway = make_gateway(upstream, extra_headers=(("x-session", "s1"),))
+    try:
+        client = ModelClient(gateway.base_url, "test-model")
+        client.chat([{"role": "user", "content": "hi"}])
+        headers = upstream.headers_seen[0]
+        assert headers["X-Session"] == "s1" or headers.get("x-session") == "s1"
+        assert headers["User-Agent"] == "rwctf-agent/1.0"
     finally:
         gateway.stop()

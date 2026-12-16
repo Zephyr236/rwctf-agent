@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ class ModelConfig:
     max_concurrency: int = 8
     max_retries: int = 3
     retry_backoff_s: float = 1.0
+    extra_headers: tuple[tuple[str, str], ...] = ()
 
     def validate(self) -> None:
         if not self.name.strip():
@@ -216,6 +218,24 @@ def _int(environ: Mapping[str, str], name: str, default: int) -> int:
         raise ConfigError(f"{name} must be an integer") from exc
 
 
+def _extra_headers(environ: Mapping[str, str], name: str) -> tuple[tuple[str, str], ...]:
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return ()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"{name} must be a JSON object") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"{name} must be a JSON object")
+    headers: list[tuple[str, str]] = []
+    for key, value in data.items():
+        if not isinstance(key, str) or not isinstance(value, str) or not key.strip():
+            raise ConfigError(f"{name} keys/values must be strings")
+        headers.append((key.strip(), value))
+    return tuple(headers)
+
+
 def _required_float(environ: Mapping[str, str], name: str) -> float:
     raw = _required(environ, name)
     try:
@@ -249,6 +269,7 @@ def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
         max_concurrency=_int(env, "ARENA_MODEL_MAX_CONCURRENCY", 8),
         max_retries=_int(env, "ARENA_MODEL_MAX_RETRIES", 3),
         retry_backoff_s=_float(env, "ARENA_MODEL_RETRY_BACKOFF_S", 1.0),
+        extra_headers=_extra_headers(env, "ARENA_MODEL_EXTRA_HEADERS"),
     )
     limits = Limits(
         max_online_envs=_required_int(env, "ARENA_MAX_ONLINE_ENVS"),
