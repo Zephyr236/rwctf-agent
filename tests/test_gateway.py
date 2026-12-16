@@ -116,7 +116,7 @@ def test_gateway_forwards_and_records_usage(upstream: FakeUpstream) -> None:
         assert "test-upstream-key" not in json.dumps(response)
         assert upstream.requests[0]["max_tokens"] == 16
         assert upstream.headers_seen[0]["Authorization"] == "Bearer test-upstream-key"
-        assert upstream.headers_seen[0]["User-Agent"] == "rwctf-agent/1.0"
+        assert upstream.headers_seen[0]["User-Agent"] == "Python-urllib/3.12"
         stats = gateway.stats.snapshot()
         assert stats["requests"] == 1
         assert stats["completed"] == 1
@@ -327,7 +327,7 @@ def test_gateway_sends_extra_headers(upstream: FakeUpstream) -> None:
         client.chat([{"role": "user", "content": "hi"}])
         headers = upstream.headers_seen[0]
         assert headers["X-Session"] == "s1" or headers.get("x-session") == "s1"
-        assert headers["User-Agent"] == "rwctf-agent/1.0"
+        assert "User-Agent" in headers
     finally:
         gateway.stop()
 

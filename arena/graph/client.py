@@ -98,7 +98,7 @@ class GraphClient:
         return self._request("GET", f"/projects/{project_id}/export?format=json")
 
     def add_hint(self, project_id: str, content: str, creator: str) -> dict[str, Any]:
-        """POST /hints 追加一条 Hint。"""
+        """向指定项目追加一条只读提示（content/creator 必填）。"""
         return self._request("POST", f"/projects/{project_id}/hints", {"content": content, "creator": creator})
 
     def create_intent(

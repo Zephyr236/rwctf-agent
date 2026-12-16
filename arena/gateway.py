@@ -220,7 +220,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
 
 
 class ModelGateway:
-    """本地模型中转服务：白名单校验、信号量限并发、指数退避重试并记录统计。
+    """本地模型中转服务：白名单校验、自适应并发限制（AIMD）、指数退避重试并记录统计。
 
     网络请求沿用进程环境中的代理设置，不做硬编码覆盖。
     """
@@ -290,7 +290,6 @@ class ModelGateway:
             "Authorization": f"Bearer {self.config.api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "rwctf-agent/1.0",
         }
         for name, value in self.config.extra_headers:
             headers[name] = value
