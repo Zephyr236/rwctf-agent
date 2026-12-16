@@ -215,3 +215,38 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - lint 规则：无法静态检测（由镜像构建/冒烟验证覆盖）。
 - 状态：fixed
 
+### M-016 solver 无正规渠道获取在线靶机地址（严重）
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-5，OBS-ctr5-01）
+- 症状 / 问题：隔离 token（M-011 修复）后，在线题 challenge.md 启动时无 container_addr；环境启动/重建后地址变化也没通知 solver，几乎所有在线题 Fact 都记录“入口地址缺失/无法访问靶机”。
+- 根因：PlatformPipeline 只在 runner 内部使用 platform.list_challenges/start；solver 侧只有 submit/status。
+- 证据：ctr-5 facts 与 runlog；OBS-ctr5-01。
+- 修复：已修：PlatformProxy 新增 `/target`（返回 container_status/container_addr/is_completed），SubmitProxyClient.target_info + SolverTools `target_info` 工具；提示词要求在线题先调用 target_info；环境重建 Hint 附加当前 container_addr。
+- 测试：tests/test_platform.py::test_platform_proxy_target_info_endpoint；tests/test_solver_tools.py::test_target_info_tool；tests/test_env_allocator.py::test_runner_env_hint_appends_target_address。
+- lint 规则：无法静态检测（由行为测试覆盖）。
+- 状态：fixed
+
+### M-017 reason 超时裸结束且工具过多
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-5，OBS-ctr5-02）
+- 症状 / 问题：ctr-5 26/26 已结论 Intent 均 ≥890s；reason 几乎全部 action=None error=timeout，多数题停在只有 1 条 Intent，从未进入 explore。
+- 根因：reason 暴露 bash/文件等全部工具导致模型拖延；execute_task 对 reason 超时直接返回 None 不 wrap-up。
+- 证据：ctr-5 runlog/Graph 统计；lane 日志 132 条 model gateway timeout。
+- 修复：已修：reason 工具限制为 read_graph + 最终动作；reason 超时进入 wrap-up（仅 complete_project/declare_intent(s)/noop），无结论时 noop 兜底。
+- 测试：tests/test_solver_tools.py::test_schema_filtering（reason 不含 bash/submit_flag）；tests/test_solver_worker.py::test_reason_timeout_releases_lease（wrap_fallback/noop）。
+- lint 规则：无法静态检测（由行为测试覆盖）。
+- 状态：fixed
+
+### M-018 自适应并发 429 连续减半过猛
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-5，OBS-ctr5-03）
+- 症状 / 问题：16 并发遇 429 连续从 16→8→4，排队积压导致请求超时。
+- 根因：每个 429 立即减半，无时间去抖。
+- 修复：已修：AdaptiveLimiter 增加 decrease_window_s（默认 5s），同窗口内只减半一次。
+- 测试：tests/test_gateway.py::test_adaptive_limiter_aimd_and_priority_slots（窗口内不减、窗口后再减）。
+- lint 规则：无法静态检测（由行为测试覆盖）。
+- 状态：fixed
+

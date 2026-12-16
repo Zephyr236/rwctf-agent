@@ -98,13 +98,23 @@ class AdaptiveLimiter:
     收到 429/限流则减半并清零成功计数。
     """
 
-    def __init__(self, maximum: int, initial: int | None = None) -> None:
+    def __init__(
+        self,
+        maximum: int,
+        initial: int | None = None,
+        *,
+        decrease_window_s: float = 5.0,
+        clock: Any = time.monotonic,
+    ) -> None:
         self.maximum = max(1, int(maximum))
         start = self.maximum if not initial else int(initial)
         self.effective = max(1, min(self.maximum, start))
         self._active = 0
         self._priority_active = 0
         self._successes = 0
+        self._decrease_window_s = max(0.0, float(decrease_window_s))
+        self._clock = clock
+        self._last_decrease = float("-inf")
         self._cond = threading.Condition()
 
     def _normal_limit(self) -> int:
@@ -142,10 +152,13 @@ class AdaptiveLimiter:
             return self.effective
 
     def record_rate_limit(self) -> int:
+        """收到 429 时限流退避：同一时间窗内只减半一次，避免连续 429 把并发瞬间打到 1。"""
         with self._cond:
             self._successes = 0
-            if self.effective > 1:
+            now = float(self._clock())
+            if self.effective > 1 and now - self._last_decrease >= self._decrease_window_s:
                 self.effective = max(1, self.effective // 2)
+                self._last_decrease = now
             self._cond.notify_all()
             return self.effective
 

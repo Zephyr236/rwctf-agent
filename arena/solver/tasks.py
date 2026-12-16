@@ -114,10 +114,19 @@ def _wrap_up(
     turns: int,
     log: Callable[[str], None] | None,
 ) -> TaskOutcome:
-    """超时收尾：只允许模型调用 conclude_fact/release_intent；仍无结论则兜底 release_intent。"""
+    """超时收尾：只允许调用该任务类型的最终动作工具；仍无结论则按类型兜底（release_intent/noop）。"""
     deadline = clock() + max(1.0, wrap_timeout_s)
     messages.append({"role": "user", "content": prompts.WRAP_PROMPT})
-    final_names = {"conclude_fact", "release_intent"}
+    final_names = (
+        {"conclude_fact", "release_intent"}
+        if task_kind != "reason"
+        else {
+            "complete_project",
+            "declare_intent",
+            "declare_intents",
+            "noop",
+        }
+    )
     wrap_schema = [s for s in tool_schemas(task_kind) if s["function"]["name"] in final_names]
     nudged = False
     while clock() < deadline:
@@ -143,6 +152,12 @@ def _wrap_up(
             continue
         if _run_tool_calls(tools, calls, messages):
             return TaskOutcome(tools.final_action, tools.final_result, turns)
+    if task_kind == "reason":
+        try:
+            tools.dispatch("noop", {})
+            return TaskOutcome(tools.final_action or "noop", tools.final_result, turns, "wrap_fallback")
+        except ToolError as exc:
+            return TaskOutcome(None, None, turns, f"wrap_failed: {exc}")
     try:
         tools.dispatch("release_intent", {"reason": "wrap-up produced no conclusion"})
         return TaskOutcome(tools.final_action or "release", tools.final_result, turns, "wrap_fallback")
@@ -199,8 +214,6 @@ def execute_task(
             return TaskOutcome(tools.final_action, tools.final_result, turns)
     if stop_event.is_set():
         return TaskOutcome(None, None, turns, "stopped")
-    if task_kind == "reason":
-        return TaskOutcome(None, None, turns, "timeout")
     return _wrap_up(
         task_kind=task_kind,
         messages=messages,

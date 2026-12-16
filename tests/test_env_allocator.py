@@ -491,3 +491,33 @@ def test_env_controller_stale_start_still_closes_platform_env() -> None:
     controller._do_start("a")
     assert platform.closes == ["a"]
     assert controller.state_view()["a"]["status"] == "idle"
+
+
+def test_runner_env_hint_appends_target_address(tmp_path: Path) -> None:
+    from arena.graph.client import GraphClient
+    from arena.graph.server import GraphServer
+    from arena.graph.store import GraphStore
+    from arena.platform.base import ChallengeMeta
+    from arena.runner import _make_env_hint
+
+    store = GraphStore(":memory:")
+    server = GraphServer(store)
+    client = GraphClient(server.start())
+    try:
+        client.create_project("c1", "C1", "origin", "goal")
+
+        class Platform:
+            def list_challenges(self) -> list[ChallengeMeta]:
+                return [
+                    ChallengeMeta.from_payload(
+                        {"unique_code": "c1", "title": "C1", "data_plane": True, "container_addr": ["10.9.9.9:80"]}
+                    )
+                ]
+
+        hint = _make_env_hint(Platform(), client)
+        hint("c1", "环境已重新创建（旧地址可能已失效）", "t")
+        hints = client.get_project("c1")["hints"]
+        assert any("10.9.9.9:80" in item["content"] for item in hints)
+    finally:
+        server.stop()
+        store.close()

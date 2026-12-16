@@ -132,6 +132,7 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
 | `ARENA_ALLOWED_MODELS` | 是 | 允许列表（逗号分隔）；模型必须在该列表中 |
 | `ARENA_MODEL_TIMEOUT_S`、`ARENA_MODEL_MAX_CONCURRENCY`、`ARENA_MODEL_MAX_RETRIES`、`ARENA_MODEL_RETRY_BACKOFF_S` | 否 | 模型调用超时、并发上限、重试次数与退避参数（有默认值） |
 | `ARENA_MODEL_EXTRA_HEADERS` | 否 | 追加到上游模型请求的 HTTP 头 JSON 对象（如自定义 User-Agent / 会话头），由当前环境注入 |
+| `ARENA_MODEL_INITIAL_CONCURRENCY` | 否 | 自适应并发初值（0 表示从硬上限起步）；网关按 429 反馈 AIMD 调整并在 /health 暴露有效并发 |
 | `ARENA_MAX_ONLINE_ENVS` | 是 | 在线环境并发上限 |
 | `ARENA_ENV_DURATION_S` | 是 | 单题环境时长上限（秒） |
 | `ARENA_ATTEMPT_DURATION_S` | 是 | attempt 时长上限（秒） |

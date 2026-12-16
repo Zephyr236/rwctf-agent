@@ -82,13 +82,20 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     return
                 self._send(200, {"code": challenge, "is_completed": proxy.challenge_completed(challenge)})
                 return
+            if path == "/target":
+                challenge = str(body.get("challenge") or "")
+                if not challenge:
+                    self._send(400, {"error": "challenge is required"})
+                    return
+                self._send(200, proxy.target_info(challenge))
+                return
             self._send(404, {"error": "unknown endpoint"})
         except PlatformError as exc:
             self._send(502, {"error": str(exc)[:300]})
 
 
 class PlatformProxyServer:
-    """本地 HTTP 代理：POST /submit 提交 flag、POST /status 查询平台完成状态、GET /health 健康检查。"""
+    """本地 HTTP 代理：/submit 提交 flag、/status 完成状态、/target 目标地址、/health 健康检查。"""
 
     def __init__(
         self,
@@ -143,6 +150,27 @@ class PlatformProxyServer:
                 return bool(meta.is_completed)
         return False
 
+    def target_info(self, challenge: str) -> dict[str, Any]:
+        """查询平台当前题目状态与目标地址（solver 通过 /target 获取在线靶机 container_addr）。"""
+        lister = getattr(self.platform, "list_challenges", None)
+        if callable(lister):
+            for meta in lister():
+                if meta.code == challenge:
+                    return {
+                        "code": challenge,
+                        "online": bool(meta.online),
+                        "container_status": meta.container_status,
+                        "container_addr": list(meta.container_addr),
+                        "is_completed": bool(meta.is_completed),
+                    }
+        return {
+            "code": challenge,
+            "online": False,
+            "container_status": "",
+            "container_addr": [],
+            "is_completed": False,
+        }
+
 
 class SubmitProxyClient:
     """solver 侧代理客户端：提交 flag、查询完成状态；不持有平台 token，也不能启停环境。"""
@@ -179,3 +207,7 @@ class SubmitProxyClient:
     def challenge_completed(self, code: str) -> bool:
         data = self._post("/status", {"challenge": code})
         return bool(data.get("is_completed"))
+
+    def target_info(self, code: str) -> dict[str, Any]:
+        """查询当前目标地址/容器状态；地址可能随环境重启变化，需要时重新调用。"""
+        return self._post("/target", {"challenge": code})

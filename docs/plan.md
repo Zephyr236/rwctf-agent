@@ -203,8 +203,8 @@
 - 文件：`read_file`、`write_file`、`edit_file`、`list_dir`。
 - 网络：按环境注入的网络接入方式（直连或代理，如代理环境变量）直接访问在线靶机地址；
   不假设具体网络形态，不经过本地转发端口或额外中间层。
-- 平台：`submit_flag(flag)`（平台校验并返回结果）；读取题面/附件（每个 solver 启动时工作目录里已有
-  自己的一份题面与附件副本）。
+- 平台：`submit_flag(flag)`（平台校验并返回结果）、`target_info()`（经 runner 代理查询当前目标地址/容器状态，
+  环境重建后需重新查询）；读取题面/附件（每个 solver 启动时工作目录里已有自己的一份题面与附件副本）。
 - 图：`read_graph`、`hint_add`、任务收尾工具 `conclude` / `release` / `complete` / `declare_intent` /
   `declare_intents`（一次声明多条独立 Intent）。
 - 严格禁止：预写答案、按题号写死的策略；所有结论必须来自工具执行或图上的信息。

@@ -90,8 +90,8 @@ def test_schema_filtering() -> None:
     explore_names = {item["function"]["name"] for item in tool_schemas("explore")}
     assert {"declare_intent", "declare_intents", "conclude_fact"} <= explore_names
     reason_names = {item["function"]["name"] for item in tool_schemas("reason")}
-    assert {"complete_project", "declare_intent", "declare_intents", "noop"} <= reason_names
-    assert "conclude_fact" not in reason_names
+    assert {"read_graph", "complete_project", "declare_intent", "declare_intents", "noop"} <= reason_names
+    assert "conclude_fact" not in reason_names and "bash" not in reason_names and "submit_flag" not in reason_names
     with pytest.raises(ValueError):
         tool_schemas("other")
 
@@ -400,3 +400,19 @@ def test_bootstrap_mid_task_declare_intent_does_not_finish(tmp_path: Path, graph
     assert tools.final_action == "conclude"
     with pytest.raises(ToolError, match="already finished"):
         call(tools, "declare_intent", from_facts=["f001"], description="late")
+
+
+def test_target_info_tool(tmp_path: Path, graph_env) -> None:
+    graph, _ = graph_env
+
+    class TargetPlatform(FakePlatform):
+        def target_info(self, code: str) -> dict:
+            return {"code": code, "online": True, "container_status": "available", "container_addr": ["10.1.2.3:80"]}
+
+    tools = make_tools(tmp_path, graph, platform=TargetPlatform())
+    info = json.loads(call(tools, "target_info"))
+    assert info["container_addr"] == ["10.1.2.3:80"]
+    assert info["container_status"] == "available"
+    no_target = make_tools(tmp_path / "b", graph, platform=FakePlatform())
+    with pytest.raises(ToolError, match="not available"):
+        call(no_target, "target_info")

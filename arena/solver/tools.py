@@ -32,6 +32,7 @@ COMMON_TOOLS = (
     "read_graph",
     "hint_add",
     "submit_flag",
+    "target_info",
 )
 # 只有收尾动作类工具可以结束当前任务；其他工具须在收尾前调用。
 FINAL_TOOLS = {
@@ -117,6 +118,11 @@ def tool_schemas(task_kind: str) -> list[dict[str, Any]]:
             {"flag": {"type": "string"}},
             ["flag"],
         ),
+        _fn(
+            "target_info",
+            "Query the platform for this challenge's current target address (container_addr) and container status. "
+            "Call again after an environment restarts because the address may change.",
+        ),
     ]
     declare_tools = [
         _fn(
@@ -147,6 +153,22 @@ def tool_schemas(task_kind: str) -> list[dict[str, Any]]:
             ["intents"],
         ),
     ]
+    if task_kind == "reason":
+        finals = [
+            _fn(
+                "complete_project",
+                "Mark the challenge goal as satisfied by the given Fact ids.",
+                {
+                    "from_facts": {"type": "array", "items": {"type": "string"}},
+                    "description": {"type": "string"},
+                },
+                ["from_facts", "description"],
+            ),
+            *declare_tools,
+            _fn("noop", "End the reason task without changing the graph."),
+        ]
+        read_graph_schema = _fn("read_graph", "Return the full Challenge Graph snapshot of this challenge.")
+        return [read_graph_schema, *finals]
     if task_kind in ("bootstrap", "explore"):
         finals = [
             _fn(
@@ -168,20 +190,7 @@ def tool_schemas(task_kind: str) -> list[dict[str, Any]]:
             ),
         ]
         return common + declare_tools + finals
-    finals = [
-        _fn(
-            "complete_project",
-            "Mark the challenge goal as satisfied by the given Fact ids.",
-            {
-                "from_facts": {"type": "array", "items": {"type": "string"}},
-                "description": {"type": "string"},
-            },
-            ["from_facts", "description"],
-        ),
-        *declare_tools,
-        _fn("noop", "End the reason task without changing the graph."),
-    ]
-    return common + finals
+    return common + declare_tools + finals
 
 
 class SolverTools:
@@ -222,8 +231,10 @@ class SolverTools:
         self.final_result: dict[str, Any] | None = None
 
     def allowed_tools(self) -> tuple[str, ...]:
-        """返回当前任务类型可用工具：公共工具 + 中途可用的 Intent 声明工具（bootstrap/explore）+ 最终动作工具。"""
-        extra = MID_TASK_TOOLS if self.task_kind in ("bootstrap", "explore") else ()
+        """返回当前任务类型可用工具；reason 只保留读图与最终动作，迫使模型尽快做调度决策。"""
+        if self.task_kind == "reason":
+            return ("read_graph",) + FINAL_TOOLS["reason"]
+        extra = MID_TASK_TOOLS
         return COMMON_TOOLS + extra + FINAL_TOOLS[self.task_kind]
 
     def dispatch(self, name: str, arguments: Any) -> str:
@@ -465,6 +476,16 @@ class SolverTools:
             raise ToolError("platform submit is not configured")
         result = self.platform.submit_flag(self.challenge, flag.strip())
         return json.dumps(result.to_dict(), ensure_ascii=False)
+
+    def _tool_target_info(self) -> str:
+        """向平台查询本题当前目标地址/容器状态；环境重建后地址可能变化，需重新查询。"""
+        getter = getattr(self.platform, "target_info", None)
+        if not callable(getter):
+            raise ToolError("target_info is not available")
+        info = getter(self.challenge)
+        if not isinstance(info, dict):
+            raise ToolError("invalid target_info response")
+        return json.dumps(info, ensure_ascii=False)
 
     def _require_platform_completed(self) -> None:
         """完成项目前必须得到平台确认（is_completed），防止未拿到 flag 就误标完成。"""

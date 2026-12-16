@@ -347,7 +347,13 @@ def test_adaptive_limiter_aimd_and_priority_slots(upstream: FakeUpstream) -> Non
     for _ in range(2):
         limiter.record_success()
     assert limiter.effective == 3
-    assert limiter.record_rate_limit() == 1
+    # 同一时间窗内的连续 429 只减半一次；窗口过后再减半。
+    now = [0.0]
+    limiter2 = AdaptiveLimiter(8, initial=8, decrease_window_s=5.0, clock=lambda: now[0])
+    assert limiter2.record_rate_limit() == 4
+    assert limiter2.record_rate_limit() == 4
+    now[0] = 6.0
+    assert limiter2.record_rate_limit() == 2
     assert limiter.record_rate_limit() == 1
 
 

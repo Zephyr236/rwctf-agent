@@ -419,3 +419,31 @@ def test_platform_proxy_completion_fallback_without_checker() -> None:
         assert client.challenge_completed("missing") is False
     finally:
         proxy.stop()
+
+
+def test_platform_proxy_target_info_endpoint() -> None:
+    class TargetPlatform:
+        def list_challenges(self) -> list[ChallengeMeta]:
+            return [
+                ChallengeMeta.from_payload(
+                    {
+                        "unique_code": "c1",
+                        "title": "C1",
+                        "data_plane": True,
+                        "container_addr": ["10.0.0.9:80"],
+                        "container_status": "available",
+                    }
+                )
+            ]
+
+    proxy = PlatformProxyServer(TargetPlatform())
+    url = proxy.start()
+    try:
+        client = SubmitProxyClient(url)
+        info = client.target_info("c1")
+        assert info["container_addr"] == ["10.0.0.9:80"]
+        assert info["container_status"] == "available" and info["online"] is True
+        missing = client.target_info("missing")
+        assert missing["container_addr"] == [] and missing["is_completed"] is False
+    finally:
+        proxy.stop()

@@ -221,6 +221,34 @@
 - OBS-ctr4-06/07 已修：粘性扩展到 unclaimed Intent、reason 租约、已有探索结论；env 到期/关闭/重建写 Hint；tick 先调和上次 desired 环境（与 LLM 决策解耦）；切换时优先保留活跃环境。
 - 状态：本地门禁通过（ruff、自定义 lint、密钥扫描、覆盖率 96.0%、变异 88.4%）；镜像待重建验证；最终验证需下一轮测评。
 
+
+## 2026-12-16 ctr-5 容器内测评（attempt `01a27fbc-d651-70d4-9981-14da3f44df50`，手动停止于约 81 分钟）
+
+- 结果：`status=stopped`，solved 0/10；facts 54、intents 38（26 条已结论全部 ≥890 秒超时）；事件 solver_start 40、
+  dispatcher_decision 37、env_start 11、env_stop 8、env_sticky_kept 15、submit 1（correct=False）、
+  env_start_failed 1（429 environment_cooldown 后重试成功）；网关 2776 请求/2753 完成/4 错误/42 限流，
+  自适应并发 16→4→16；容器内 solver 以 1000+offset 独立 uid 运行（隔离生效）；环境重建 Hint 正常写入；
+  粘性保护多次保留活跃环境（reason 租约算活跃）。
+- **OBS-ctr5-01（严重）隔离 token 后 solver 无法获得在线靶机地址**：
+  - ctr-4 之前 solver 通过 `/proc/1/environ` 读 token 自己调平台 get container_addr；ctr-5 隔离（正确）后
+    没有正规渠道获取地址——challenge.md 在启动时生成，当时 container_addr 为空；环境启动/重建后没有把新
+    container_addr 告诉 solver。Facts 大量记录“目标入口地址缺失/无法访问在线靶机”（综合渗透02、漏洞利用01、
+    渗透测试01 等），在线题几乎全部卡死。
+  - 修复（已完成）：PlatformProxy 新增 `/target`（查询该题 container_status/container_addr/is_completed），
+    SubmitProxyClient.target_info + SolverTools `target_info` 工具（bootstrap/explore/reason 可用）；提示词
+    要求在线题先调用 target_info，环境重建后重查；环境重建/启动 Hint 自动附加当前 container_addr；
+    补测试与文档。
+- **OBS-ctr5-02（高）reason 超时后没有收尾，且 reason 工具集允许 bash 等导致拖延**：
+  - ctr-5 中 26/26 已结论 Intent 均 ≥890 秒（reason 几乎全部 `action=None error=timeout`）；日志 132 条
+    `model gateway unreachable: timed out`；多数非 bootstrap 题因此停在只有 1 条 Intent，甚至从未进入 explore。
+  - 修复（已完成）：reason 工具只保留 read_graph + 最终动作工具（不给 bash/文件/网络）；execute_task 对
+    reason 超时也进入 wrap-up（只允许 complete_project/declare_intents/declare_intent/noop），仍无结论则
+    noop 兜底而不是裸 timeout。
+- **OBS-ctr5-03（中）自适应并发 429 连续减半过猛**：
+  - ctr-5 中 16 并发遇 429 连续减到 4，排队积压导致请求超时；修复：AdaptiveLimiter 在 5 秒窗口内最多减半
+    一次（decrease_window_s），窗口过后再减；补测试。
+
+
 ## 此前 live-1 汇总（已完成修复的部分）
 
 - 环境 API 客户端超时（wait=30 vs 30s）导致 start/close 误判：已把默认超时改为 90s，结果以平台状态核对。

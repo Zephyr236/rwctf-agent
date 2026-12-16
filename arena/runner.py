@@ -209,6 +209,22 @@ def _scrub_runtime_secrets() -> None:
         os.environ.pop(key, None)
 
 
+def _make_env_hint(platform_client: PlatformClient, graph_client: GraphClient) -> Callable[[str, str, str], None]:
+    """生成环境 Hint 回调：在重建/启动提示后追加当前目标地址后写入图。"""
+
+    def add_env_hint(code: str, content: str, creator: str) -> None:
+        try:
+            if "已重新创建" in content or "启动" in content:
+                info = _challenge_target(platform_client, code)
+                if info.get("container_addr"):
+                    content = f"{content} 当前 container_addr={', '.join(info['container_addr'])}"
+            graph_client.add_hint(code, content, creator)
+        except GraphError:
+            return
+
+    return add_env_hint
+
+
 def _make_runlog(path: Path) -> Callable[[str, dict[str, Any] | None], None]:
     lock = threading.Lock()
 
@@ -220,6 +236,22 @@ def _make_runlog(path: Path) -> Callable[[str, dict[str, Any] | None], None]:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     return runlog
+
+
+def _challenge_target(platform_client: PlatformClient, code: str) -> dict[str, Any]:
+    """查询单个题目的平台目标地址（用于环境重建 Hint）。"""
+    lister = getattr(platform_client, "list_challenges", None)
+    if callable(lister):
+        try:
+            for meta in lister():
+                if meta.code == code:
+                    return {
+                        "container_addr": list(meta.container_addr),
+                        "container_status": meta.container_status,
+                    }
+        except PlatformError:
+            return {}
+    return {}
 
 
 def _platform_completed(platform_client: PlatformClient, challenges: list[ChallengeMeta]) -> set[str] | None:
@@ -359,12 +391,7 @@ def run_attempt(
             on_event=runlog,
         )
 
-        def add_env_hint(code: str, content: str, creator: str) -> None:
-            try:
-                graph_client.add_hint(code, content, creator)
-            except GraphError:
-                return
-
+        add_env_hint = _make_env_hint(platform_client, graph_client)
         env_controller = OnlineEnvController(
             platform_client,
             max_online=config.limits.max_online_envs,

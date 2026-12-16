@@ -512,7 +512,8 @@ def test_reason_timeout_releases_lease(tmp_path: Path, graph_env: GraphClient) -
         log=lambda _m: None,
     )
     outcome = worker._execute("reason", None, "reason prompt")
-    assert outcome.error == "timeout"
+    assert outcome.error == "wrap_fallback"
+    assert outcome.action == "noop"
     assert graph_env.get_project("ch1")["project"]["reason"] is None
 
 
