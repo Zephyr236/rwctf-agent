@@ -136,6 +136,11 @@
 Dispatcher 决策、起停 Solver、开关在线环境 → Solver 在图上探索、经 Model Gateway 调模型 →
 到达时间上限或全部完成时收尾并写报告。
 
+**容器化运行**：参赛智能体整体打包为单个 Docker 镜像（entrypoint `scripts/run_attempt.py`）；开发智能体在
+宿主机完成 attempt/接入准备后，用 env 文件把配置注入容器并启动（`--memory/--cpus` 限额、`--network host`、
+挂载运行目录）；容器内只运行参赛智能体，solver 子进程也在容器内，宿主机不被题目二进制影响。正式赛由平台
+以同一镜像/入口启动。
+
 ## 3. 业务行为到测试的对应要求
 
 测试清单见 `docs/plan.md` 第 6.3 节，必须覆盖：

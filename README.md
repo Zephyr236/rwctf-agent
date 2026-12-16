@@ -69,3 +69,28 @@ same entry point with injected configuration.
 - `llm-review`: five LLM review agents (`scripts/ci_agents.py`) using `docs/business.md`,
   `docs/rules-invariants.md`, `docs/anti-cheat.md`, `docs/comment-policy.md`, `docs/mistake-ledger.md`
   (requires repository secret `ARENA_MODEL_API_KEY`; model name/base URL from repository variables or defaults).
+
+## Running in Docker (recommended for tests)
+
+The Competition Agent is a single container: the Coding Agent prepares the attempt/access on the host, writes a
+0600 env file, and starts the container; inside the container only the runtime entry point runs (no browser-use /
+participant API).
+
+```bash
+docker build -t rwctf-agent:dev .
+# write /root/arena-run.env with ARENA_* variables (never commit it; include ARENA_TARGET_PROXY if targets need
+# the SOCKS5 tunnel; do NOT include browser/console steps in the container)
+docker run --rm --network host --memory=5g --cpus=4 \
+  --env-file /root/arena-run.env -v /root/arena-runs/ctr-1:/data \
+  rwctf-agent:dev --minutes 30 --run-id ctr-1
+```
+
+- Image: Python 3.14 + common CTF tools (gcc/gdb/binutils, pwntools, tshark/tcpdump, radare2, sqlmap, nmap, node,
+  JDK headless, curl/wget/openssl/zip/7z, socat/nc, patchelf ...), see `Dockerfile`.
+- Inside the container `ARENA_RESOURCE_PROBE` defaults to `cgroup`; memory limits set by `--memory` are what the
+  Dispatcher sees. `ARENA_RUNS_DIR` defaults to `/data/runs`; mount `/data` to keep logs/work/report on the host.
+- Solver child processes are spawned inside the same container; host OS is protected from untrusted challenge
+  binaries. Model key/platform token are injected at run time via `--env-file`, never baked into the image.
+- Interactive helper (development side, on host): run browser-use / platform API to create attempt, start access,
+  read the solver token, then put values into the env file and start the container.
+- Formal competition uses the same image/entrypoint; the platform injects configuration and runs the container.

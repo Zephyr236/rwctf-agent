@@ -91,6 +91,9 @@
   submit flag、接入配置）；不同环境的端点和鉴权差异都在适配器内处理（见 `docs/environments.md`）。
 - **Resource Probe**：上报当前环境的真实资源（宿主或容器 cgroup 限额），供 Dispatcher 决策。
 - **Environment Profile**：环境档案（注入配置）：启动方式、凭据来源、模型配置、平台限制、资源模式、网络方式等。
+- **运行容器**：参赛智能体整体打包为单个 Docker 镜像（`Dockerfile`），entrypoint 为 `scripts/run_attempt.py`；
+  开发智能体在容器外完成接入准备后通过 env 文件把变量注入容器并启动；solver 子进程在容器内，受 cgroup 限额
+  约束，宿主机不受题目二进制影响。
 - **运行遥测 / 调试看板**：运行日志、报告是参赛智能体运行期产出；本地只读看板是开发/调试工具
   （开发智能体观察用），不属于参赛智能体运行时核心。
 
@@ -533,6 +536,7 @@ CI 运行在 ubuntu-latest、Python 3.12（与本地一致）；工作流按 job
 1. 读取环境注入的配置（EnvConfig：凭据来源、模型配置与允许列表、solver API、平台限制、资源探测方式、
    网络方式、运行形态）。
 2. 通过 Platform Adapter 拉取当前环境的题目与题面/附件 → 为每题建 Project（origin/goal）。
+   （本地测试时容器由开发智能体以 `--memory/--cpus` 限额和 `--env-file` 注入启动；正式赛由平台启动同一入口。）
 3. Dispatcher 首次决策 → 起停 solvers，并直接调平台 API 开关在线环境（上限/时长来自平台元数据或注入配置）。
 4. Solvers 按确定性任务循环在图上探索（bootstrap/reason/explore），经 Model Gateway 调模型。
 5. 到达时间上限或全部完成：收尾、汇总平台结果、写报告（遥测）。

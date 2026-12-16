@@ -145,3 +145,20 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
 鉴权网络接入（如代理环境变量）由环境继承注入。
 
 换环境示例：只需设置/覆盖上述变量并（必要时）选择适配器；不需要修改核心代码。
+
+## 8. 容器运行档案（Docker）
+
+- **镜像**：`Dockerfile` 基于 `kalilinux/kali-rolling`，安装 Python + 常用 CTF 工具（gcc/gdb/binutils、
+  pwntools、tshark/tcpdump、radare2、sqlmap、nmap、node、JDK headless、curl/wget/openssl/zip/7z、
+  socat/nc、patchelf 等），COPY `arena/` 与 `scripts/` 到 `/opt/arena/`，entrypoint 为
+  `python3 /opt/arena/scripts/run_attempt.py`。
+- **默认环境**：`ARENA_RUNS_DIR=/data/runs`、`ARENA_RESOURCE_PROBE=cgroup`（`--env-file` 可覆盖）。
+- **启动方式（开发智能体在宿主机执行）**：
+  1. 用 browser-use/平台 API 建 attempt、启动接入、取 solver token 与 access；
+  2. 把 `ARENA_*` 变量写进 0600 env 文件（含 `ARENA_TARGET_PROXY`；不要把浏览器/控制台步骤放进容器）；
+  3. `docker run --rm --network host --memory=5g --cpus=4 --env-file <env> -v <run_dir>:/data rwctf-image --minutes ... --run-id ...`。
+- **容器内**：只运行参赛智能体；Graph Store / Model Gateway / Dispatcher / Solver 子进程都在同一容器内，
+  solver 工作目录在 `/data/runs/...`；模型 key 与平台 token 通过运行时 env 注入，不写入镜像。
+- **资源**：`--memory` 对应 cgroup 限额，ResourceProbe 走 `cgroup` 模式，Dispatcher 看到的就是容器可用内存；
+  OOM 会杀死整个容器，因此限额需留余量并依赖 Dispatcher 的内存安全阀。
+- **正式赛**：使用同一镜像/入口；平台按 hosted_agent 方式注入配置并启动容器，无需 browser-use/participant API。

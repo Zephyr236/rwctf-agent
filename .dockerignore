@@ -1,0 +1,15 @@
+.git
+.venv
+.pytest_cache
+.ruff_cache
+.coverage
+.coverage.*
+runs
+tests
+docs
+analysis
+secrets
+**/__pycache__
+**/*.pyc
+*.db
+*.log
