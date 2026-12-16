@@ -131,6 +131,22 @@ def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
         violations.append(
             _violation(relpath, line, "L013-dispatcher-traceback", "dispatcher unexpected errors must record traceback")
         )
+    if relpath == "arena/runner.py":
+        env_keys = re.search(r"BASE_ENV_KEYS\s*=\s*\(([^)]*)\)", text, re.S)
+        if env_keys and re.search(r"\b(HOME|TMPDIR)\b", env_keys.group(1)):
+            line = text[: env_keys.start()].count("\n") + 1
+            violations.append(
+                _violation(relpath, line, "L014-solver-home-isolation", "runner must not pass shared HOME/TMPDIR")
+            )
+    if relpath == "arena/dispatcher/allocator.py" and ('env["HOME"]' not in text or 'env["TMPDIR"]' not in text):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L014-solver-home-isolation",
+                "allocator must set isolated HOME and TMPDIR per solver",
+            )
+        )
     if len(lines) > FILE_LINE_LIMIT:
         violations.append(
             _violation(relpath, 1, "L005-file-length", f"file has {len(lines)} lines > {FILE_LINE_LIMIT}")

@@ -142,5 +142,5 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：`arena/runner.py` BASE_ENV_KEYS；`arena/dispatcher/allocator.py` `_spawn`。
 - 修复：已修：runner 不再继承 HOME/TMPDIR；allocator 为每个 solver 设 `HOME=workdir`、`TMPDIR=workdir/.tmp`。
 - 测试：tests/test_env_allocator.py::test_allocator_spawn_env_and_paths；tests/test_runner_e2e.py::test_solver_env_injects_target_proxy_and_excludes_secrets。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L014-solver-home-isolation（runner 的 BASE_ENV_KEYS 禁止 HOME/TMPDIR，allocator 必须设置隔离 HOME/TMPDIR；正反例见 tests/test_scripts.py::test_lint_source_solver_home_isolation_rule）。
 - 状态：fixed

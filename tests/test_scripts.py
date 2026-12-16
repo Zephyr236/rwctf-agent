@@ -393,7 +393,8 @@ def test_lint_source_new_regression_rules() -> None:
     assert "L011-memory-gate-double-count" in {
         item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_gate)
     }
-    assert lint_rules.lint_source("arena/dispatcher/allocator.py", "required = reserve + self._per_solver_mb()\n") == []
+    good_gate = 'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nrequired = reserve + self._per_solver_mb()\n'
+    assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_gate) == []
     bad_server = "class H:\n    def send(self):\n        self.wfile.write(b'x')\n"
     assert "L012-broken-pipe" in {item["rule"] for item in lint_rules.lint_source("arena/graph/server.py", bad_server)}
     good_server = "try:\n    self.wfile.write(b'x')\nexcept BrokenPipeError:\n    pass\n"
@@ -404,3 +405,18 @@ def test_lint_source_new_regression_rules() -> None:
     }
     good_loop = 'log("dispatcher unexpected error: boom")\nevent("x", {"traceback": tb})\n'
     assert lint_rules.lint_source("arena/dispatcher/loop.py", good_loop) == []
+
+
+def test_lint_source_solver_home_isolation_rule() -> None:
+    bad_runner = 'BASE_ENV_KEYS = ("PATH", "HOME", "TMPDIR")\n'
+    assert "L014-solver-home-isolation" in {
+        item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
+    }
+    good_runner = 'BASE_ENV_KEYS = ("PATH", "LANG")\n'
+    assert lint_rules.lint_source("arena/runner.py", good_runner) == []
+    bad_alloc = "env = dict(self._env)\n"
+    assert "L014-solver-home-isolation" in {
+        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_alloc)
+    }
+    good_alloc = 'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\n'
+    assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_alloc) == []

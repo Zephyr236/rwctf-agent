@@ -185,6 +185,7 @@ class ModelGateway:
         }
 
     def start(self) -> str:
+        """启动本地 HTTP 服务（幂等：已启动时不重启）并返回 base_url。"""
         if self._server is None:
             self._server = _GatewayServer((self.host, self._port), self)
             self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -192,6 +193,7 @@ class ModelGateway:
         return self.base_url
 
     def stop(self) -> None:
+        """停止服务并关闭监听；标记 _closed 使后续请求不再重试，后台线程最多等待 5 秒。"""
         self._closed = True
         if self._server is not None:
             self._server.shutdown()
@@ -246,7 +248,7 @@ class ModelGateway:
             return 502, {"error": {"message": f"upstream request failed: {exc}", "type": "upstream_error"}}
 
     def handle_chat(self, payload: dict[str, Any], *, priority: bool = False) -> tuple[int, dict[str, Any]]:
-        """校验后在并发信号量内转发；priority 请求使用保留位，可重试状态按指数退避重试。"""
+        """校验后在并发信号量内转发；priority 请求在并发>1 时使用保留位，可重试状态按指数退避重试。"""
         model, error = self._validate(payload)
         if error is not None:
             self.stats.record_error()

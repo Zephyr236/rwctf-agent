@@ -228,7 +228,10 @@ class SolverAllocator:
         ]
 
     def _reserve_mb(self, snapshot: Any) -> float:
-        """动态预留：配置值>0 时覆盖；否则取上限的 8%，并限制在 256–1024MB。"""
+        """动态预留：配置值>0 时覆盖；否则取上限的 8% 并限制在 256–1024MB。
+
+        为 runner/工具突发与 OOM 留余量，并随容器规模伸缩。
+        """
         if self.config.memory_reserve_mb > 0:
             return float(self.config.memory_reserve_mb)
         total = float(snapshot.total_mb)
@@ -237,7 +240,10 @@ class SolverAllocator:
         return max(256.0, min(1024.0, total * 0.08))
 
     def _per_solver_mb(self) -> float:
-        """单 solver 估算：配置值>0 时覆盖；否则取活跃 solver 实测平均 RSS×1.5（下限 64MB）。"""
+        """单 solver 估算：配置值>0 时覆盖；否则取实测平均 RSS×1.5 预留工具峰值增长。
+
+        下限 64MB 覆盖空载 Python 与基础工具。
+        """
         if self.config.per_solver_mb > 0:
             return float(self.config.per_solver_mb)
         readings = [float(self.probe.process_rss_mb(handle.pid)) for handle in self.active.values()]

@@ -57,11 +57,11 @@ class GraphClient:
         return json.loads(payload.decode("utf-8"))
 
     def health(self) -> dict[str, Any]:
-        """GET /health 健康检查。"""
+        """检查本地图服务健康状态；服务不可达或异常时抛出 GraphError。"""
         return self._request("GET", "/health")
 
     def settings(self) -> dict[str, Any]:
-        """GET /settings 读取租约超时设置。"""
+        """读取服务端的租约超时配置（intent_timeout/reason_timeout）。"""
         return self._request("GET", "/settings")
 
     def create_project(
@@ -84,11 +84,11 @@ class GraphClient:
         return self._request("POST", "/projects", body)
 
     def list_projects(self) -> list[dict[str, Any]]:
-        """GET /projects 列出项目摘要。"""
+        """列出所有项目摘要（状态、计数与租约信息）。"""
         return self._request("GET", "/projects")
 
     def get_project(self, project_id: str) -> dict[str, Any]:
-        """GET /projects/{id} 获取项目详情。"""
+        """按项目 id 读取完整详情；不存在时抛出 NotFoundError。"""
         return self._request("GET", f"/projects/{project_id}")
 
     def export(self, project_id: str, fmt: str = "yaml") -> Any:
