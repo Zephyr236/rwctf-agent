@@ -284,8 +284,9 @@ def test_task_helpers_and_tool_call_errors(tmp_path: Path, graph: GraphClient) -
     assert _run_tool_calls(tools, calls, messages) is False
     assert len(messages) == 3
     assert "hi" in messages[0]["content"]
-    assert "invalid arguments" in messages[1]["content"] or "error" in messages[1]["content"]
-    assert "not allowed" in messages[2]["content"] or "error" in messages[2]["content"]
+    assert '"error"' in messages[1]["content"]
+    assert "invalid arguments for bash" in messages[1]["content"]
+    assert "tool not allowed in bootstrap: no_such_tool" in messages[2]["content"]
     tools.close()
 
 
