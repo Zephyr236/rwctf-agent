@@ -133,12 +133,34 @@ class ArenaPlatformClient:
         return [FileEntry.from_payload(item) for item in entries if isinstance(item, dict)]
 
     def download_file(self, code: str, entry: FileEntry) -> bytes:
-        """下载单个附件并校验返回字节数与 entry.size 一致。"""
+        """下载单个附件并校验返回字节数与 entry.size 一致。
+
+        平台可能返回 http:// 形式的同主机 URL 而 API base 为 https://：仅当 scheme+host+port 完全同源
+        才直接请求该 URL 并带凭据；同主机不同 scheme 时改用 base_url 下的 API 路径（避免明文降级）。
+        外部主机 URL 不带平台凭据。
+        """
+        base_parts = urllib.parse.urlsplit(self.base_url)
         if entry.url:
             url = entry.url
             if not url.startswith(("http://", "https://")):
                 url = urllib.parse.urljoin(self.base_url + "/", url)
-            data = self._request("GET", url, absolute=True, expect_json=False)
+            parts = urllib.parse.urlsplit(url)
+            same_origin = (parts.scheme, parts.netloc) == (base_parts.scheme, base_parts.netloc)
+            # 主机名相同且未显式指定不同端口（平台条目常用 http:// 而同主机 API 为 https://）。
+            same_host = parts.hostname == base_parts.hostname and (
+                parts.port == base_parts.port or (parts.port is None and base_parts.port is None)
+            )
+            if same_origin:
+                data = self._request("GET", url, absolute=True, expect_json=False)
+            elif same_host:
+                data = self._request(
+                    "GET",
+                    "/challenges/files",
+                    params={"unique_code": code, "path": entry.path},
+                    expect_json=False,
+                )
+            else:
+                data = self._request("GET", url, absolute=True, expect_json=False)
         else:
             data = self._request(
                 "GET",
