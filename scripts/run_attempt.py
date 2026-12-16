@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import sys
 import threading
@@ -16,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from arena.config import ConfigError, load_env_config  # noqa: E402
+from arena.resources import set_oom_score_adj  # noqa: E402
 from arena.runner import run_attempt  # noqa: E402
 
 
@@ -32,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.runs_dir:
         config = replace(config, runs_dir=args.runs_dir)
+    set_oom_score_adj(os.getpid(), -500)
     print("starting competition agent:")
     print(json.dumps(config.public_view(), ensure_ascii=False))
     stop_event = threading.Event()

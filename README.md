@@ -80,7 +80,7 @@ participant API).
 docker build -t rwctf-agent:dev .
 # write /root/arena-run.env with ARENA_* variables (never commit it; include ARENA_TARGET_PROXY if targets need
 # the SOCKS5 tunnel; do NOT include browser/console steps in the container)
-docker run --rm --network host --memory=5g --cpus=4 \
+docker run --rm --network host --memory=5g --memory-swap=6g --cpus=4 \
   --env-file /root/arena-run.env -v /root/arena-runs/ctr-1:/data \
   rwctf-agent:dev --minutes 30 --run-id ctr-1
 ```
@@ -88,7 +88,11 @@ docker run --rm --network host --memory=5g --cpus=4 \
 - Image: Python 3.14 + common CTF tools (gcc/gdb/binutils, pwntools, tshark/tcpdump, radare2, sqlmap, nmap, node,
   JDK headless, curl/wget/openssl/zip/7z, socat/nc, patchelf ...), see `Dockerfile`.
 - Inside the container `ARENA_RESOURCE_PROBE` defaults to `cgroup`; memory limits set by `--memory` are what the
-  Dispatcher sees. `ARENA_RUNS_DIR` defaults to `/data/runs`; mount `/data` to keep logs/work/report on the host.
+  Dispatcher sees (reclaimable file cache is credited back; swap is reported but never counted in the allocation
+  budget). The memory gate is dynamic: reserve = 8% of the limit (256–1024MB), per-solver estimate = measured average
+  solver RSS × 1.5 (min 64MB); `ARENA_MEMORY_RESERVE_MB`/`ARENA_PER_SOLVER_MB` can override (0 = auto).
+  Solver processes get a higher OOM score than the runner so a spike kills a solver, not the whole run.
+  `ARENA_RUNS_DIR` defaults to `/data/runs`; mount `/data` to keep logs/work/report on the host.
 - Solver child processes are spawned inside the same container; host OS is protected from untrusted challenge
   binaries. Model key/platform token are injected at run time via `--env-file`, never baked into the image.
 - Interactive helper (development side, on host): run browser-use / platform API to create attempt, start access,

@@ -588,7 +588,7 @@ def test_config_validation_branches() -> None:
     for bad_dispatcher in (
         DispatcherConfig(interval_s=0),
         DispatcherConfig(memory_reserve_mb=-1),
-        DispatcherConfig(per_solver_mb=0),
+        DispatcherConfig(per_solver_mb=-1),
     ):
         with pytest.raises(ConfigError):
             bad_dispatcher.validate()

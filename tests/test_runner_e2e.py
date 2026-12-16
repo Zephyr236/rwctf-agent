@@ -232,6 +232,7 @@ def test_runner_end_to_end(tmp_path: Path, model_server: ModelServer) -> None:
     saved = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
     assert saved["status"] == "completed"
     assert saved["gateway"]["requests"] >= 2
+    assert "resources" in saved and saved["resources"]["total_mb"] > 0
     kinds = [json.loads(line)["kind"] for line in (run_dir / "runlog.jsonl").read_text(encoding="utf-8").splitlines()]
     assert "run_started" in kinds and "run_finished" in kinds
     assert "files_error" in kinds and "download_error" in kinds

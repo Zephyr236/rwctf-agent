@@ -117,11 +117,16 @@ class Dispatcher:
         processes = self.allocator.stats()
         counts = self.allocator.running_counts()
         env_states = self.env_controller.state_view()
+        try:
+            memory_gate = self.allocator.memory_view() if hasattr(self.allocator, "memory_view") else None
+        except Exception:
+            memory_gate = None
         now = self.clock()
         state: dict[str, Any] = {
             "resources": resources,
             "time": {"elapsed_s": max(0.0, now - self.run_started_at), "remaining_s": max(0.0, self.deadline - now)},
             "solvers": {"count": len(processes), "processes": processes},
+            "memory_gate": memory_gate,
             "max_online_envs": self.env_controller.max_online,
             "challenges": [],
             "last_allocation": self.last_allocation,

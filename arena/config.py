@@ -106,8 +106,8 @@ class SolverConfig:
 class DispatcherConfig:
     interval_s: float = 75.0
     model_timeout_s: float = 180.0
-    memory_reserve_mb: float = 2048.0
-    per_solver_mb: float = 256.0
+    memory_reserve_mb: float = 0.0
+    per_solver_mb: float = 0.0
     env_retry_s: float = 10.0
     close_grace_s: float = 15.0
 
@@ -115,8 +115,8 @@ class DispatcherConfig:
         for name in ("interval_s", "model_timeout_s", "env_retry_s", "close_grace_s"):
             if getattr(self, name) <= 0:
                 raise ConfigError(f"{name} must be positive")
-        if self.memory_reserve_mb < 0 or self.per_solver_mb <= 0:
-            raise ConfigError("memory reserve must not be negative and per solver mb must be positive")
+        if self.memory_reserve_mb < 0 or self.per_solver_mb < 0:
+            raise ConfigError("memory reserve and per solver mb must not be negative (0 means auto)")
 
 
 @dataclass(frozen=True)
@@ -256,8 +256,8 @@ def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
     dispatcher = DispatcherConfig(
         interval_s=_float(env, "ARENA_DISPATCH_INTERVAL_S", 75.0),
         model_timeout_s=_float(env, "ARENA_DISPATCH_MODEL_TIMEOUT_S", 180.0),
-        memory_reserve_mb=_float(env, "ARENA_MEMORY_RESERVE_MB", 2048.0),
-        per_solver_mb=_float(env, "ARENA_PER_SOLVER_MB", 256.0),
+        memory_reserve_mb=_float(env, "ARENA_MEMORY_RESERVE_MB", 0.0),
+        per_solver_mb=_float(env, "ARENA_PER_SOLVER_MB", 0.0),
         env_retry_s=_float(env, "ARENA_ENV_RETRY_S", 10.0),
         close_grace_s=_float(env, "ARENA_CLOSE_GRACE_S", 15.0),
     )

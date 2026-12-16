@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 from dataclasses import dataclass
@@ -16,11 +17,17 @@ class ResourceSnapshot:
     cpu_count: int
     load1: float
     source: str
+    swap_total_mb: float = 0.0
+    swap_used_mb: float = 0.0
+    oom_kills: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
             "total_mb": round(self.total_mb, 1),
             "available_mb": round(self.available_mb, 1),
+            "swap_total_mb": round(self.swap_total_mb, 1),
+            "swap_used_mb": round(self.swap_used_mb, 1),
+            "oom_kills": self.oom_kills,
             "cpu_count": self.cpu_count,
             "load1": round(self.load1, 2),
             "source": self.source,
@@ -49,6 +56,24 @@ def _read_meminfo(proc_root: Path) -> tuple[float, float]:
     total = values.get("MemTotal", 0.0)
     available = values.get("MemAvailable", values.get("MemFree", 0.0))
     return total, available
+
+
+def _read_swap(proc_root: Path) -> tuple[float, float]:
+    try:
+        text = (proc_root / "meminfo").read_text(encoding="utf-8")
+    except OSError:
+        return 0.0, 0.0
+    values: dict[str, float] = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] in ("SwapTotal:", "SwapFree:"):
+            try:
+                values[parts[0][:-1]] = float(parts[1]) / 1024.0
+            except ValueError:
+                continue
+    total = values.get("SwapTotal", 0.0)
+    free = values.get("SwapFree", total)
+    return total, max(0.0, total - free)
 
 
 def _read_load1(proc_root: Path) -> float:
@@ -83,12 +108,15 @@ class HostProbe:
 
     def snapshot(self) -> ResourceSnapshot:
         total, available = _read_meminfo(self.proc_root)
+        swap_total, swap_used = _read_swap(self.proc_root)
         return ResourceSnapshot(
             total_mb=total,
             available_mb=available,
             cpu_count=os.cpu_count() or 1,
             load1=_read_load1(self.proc_root),
             source="host",
+            swap_total_mb=swap_total,
+            swap_used_mb=swap_used,
         )
 
 
@@ -118,19 +146,49 @@ class CgroupProbe:
         except (OSError, ValueError):
             return 0.0
 
-    def _inactive_file_mb(self) -> float:
+    def _reclaimable_mb(self) -> float:
         try:
             lines = (self.cgroup_root / "memory.stat").read_text(encoding="utf-8").splitlines()
         except OSError:
             return 0.0
+        values: dict[str, float] = {}
         for line in lines:
             key, _, value = line.partition(" ")
-            if key == "inactive_file":
+            if key in ("file", "slab_reclaimable", "inactive_file"):
                 try:
-                    return float(value) / (1024.0 * 1024.0)
+                    values[key] = float(value) / (1024.0 * 1024.0)
                 except ValueError:
-                    return 0.0
-        return 0.0
+                    continue
+        if "file" in values:
+            return values["file"] + values.get("slab_reclaimable", 0.0)
+        return values.get("inactive_file", 0.0)
+
+    def _swap_mb(self, host_total: float, host_used: float) -> tuple[float, float]:
+        total = host_total
+        used = host_used
+        with contextlib.suppress(OSError, ValueError):
+            raw = (self.cgroup_root / "memory.swap.max").read_text(encoding="utf-8").strip()
+            if raw != "max":
+                total = float(raw) / (1024.0 * 1024.0)
+        with contextlib.suppress(OSError, ValueError):
+            used = float((self.cgroup_root / "memory.swap.current").read_text(encoding="utf-8").strip()) / (
+                1024.0 * 1024.0
+            )
+        return max(0.0, total), max(0.0, used)
+
+    def _oom_kills(self) -> int:
+        try:
+            lines = (self.cgroup_root / "memory.events").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return 0
+        for line in lines:
+            key, _, value = line.partition(" ")
+            if key in ("oom_kill", "oom_group_kill"):
+                try:
+                    return int(value)
+                except ValueError:
+                    continue
+        return 0
 
     def _cpu_count(self, host_cpu: int) -> int:
         try:
@@ -149,21 +207,34 @@ class CgroupProbe:
 
     def snapshot(self) -> ResourceSnapshot:
         host_total, host_available = _read_meminfo(self.proc_root)
+        host_swap_total, host_swap_used = _read_swap(self.proc_root)
         limit = self._limit_mb()
         if limit is None or limit <= 0:
             limit, available = host_total, host_available
         else:
             current = self._current_mb()
-            inactive = self._inactive_file_mb()
-            used = max(0.0, current - inactive)
+            reclaimable = self._reclaimable_mb()
+            used = max(0.0, current - reclaimable)
             available = max(0.0, limit - used)
+        swap_total, swap_used = self._swap_mb(host_swap_total, host_swap_used)
         return ResourceSnapshot(
             total_mb=limit,
             available_mb=min(available, limit),
             cpu_count=self._cpu_count(os.cpu_count() or 1),
             load1=_read_load1(self.proc_root),
             source="cgroup",
+            swap_total_mb=swap_total,
+            swap_used_mb=swap_used,
+            oom_kills=self._oom_kills(),
         )
+
+
+def set_oom_score_adj(pid: int, value: int, proc_root: Path = Path("/proc")) -> bool:
+    try:
+        (proc_root / str(pid) / "oom_score_adj").write_text(str(int(value)), encoding="utf-8")
+        return True
+    except OSError:
+        return False
 
 
 def make_probe(mode: str, **kwargs: object) -> ResourceProbe:

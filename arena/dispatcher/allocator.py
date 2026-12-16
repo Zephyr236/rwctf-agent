@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from arena.config import DispatcherConfig
-from arena.resources import ResourceProbe
+from arena.resources import ResourceProbe, set_oom_score_adj
 
 SAFE_ENV_KEYS = {
     "PATH",
@@ -144,6 +144,7 @@ class SolverAllocator:
         handle = SolverHandle(
             worker_id=worker_id, challenge=code, lane=lane, proc=proc, workdir=workdir, started_at=self.clock()
         )
+        set_oom_score_adj(handle.pid, 500)
         self.active[worker_id] = handle
         self._emit("solver_start", {"worker_id": worker_id, "challenge": code, "lane": lane, "pid": handle.pid})
         return handle
@@ -201,10 +202,41 @@ class SolverAllocator:
             for handle in self.active.values()
         ]
 
+    def _reserve_mb(self, snapshot: Any) -> float:
+        if self.config.memory_reserve_mb > 0:
+            return float(self.config.memory_reserve_mb)
+        total = float(snapshot.total_mb)
+        if total <= 0:
+            return 256.0
+        return max(256.0, min(1024.0, total * 0.08))
+
+    def _per_solver_mb(self) -> float:
+        if self.config.per_solver_mb > 0:
+            return float(self.config.per_solver_mb)
+        readings = [float(self.probe.process_rss_mb(handle.pid)) for handle in self.active.values()]
+        readings = [value for value in readings if value > 0]
+        average = sum(readings) / len(readings) if readings else 0.0
+        return max(64.0, average * 1.5)
+
+    def memory_view(self) -> dict[str, float]:
+        snapshot = self.probe.snapshot()
+        reserve = self._reserve_mb(snapshot)
+        per_solver = self._per_solver_mb()
+        headroom = max(0.0, float(snapshot.available_mb) - reserve)
+        return {
+            "total_mb": round(float(snapshot.total_mb), 1),
+            "available_mb": round(float(snapshot.available_mb), 1),
+            "reserve_mb": round(reserve, 1),
+            "per_solver_mb": round(per_solver, 1),
+            "max_new_solvers": int(headroom // per_solver) if per_solver > 0 else 0,
+        }
+
     def _memory_allows(self) -> bool:
         snapshot = self.probe.snapshot()
-        required = self.config.memory_reserve_mb + self.config.per_solver_mb * (len(self.active) + 1)
-        return snapshot.available_mb >= required
+        reserve = self._reserve_mb(snapshot)
+        per_solver = self._per_solver_mb()
+        required = reserve + per_solver * (len(self.active) + 1)
+        return float(snapshot.available_mb) >= required
 
     def reconcile(self, solvers: Mapping[str, int], solved: set[str]) -> dict[str, int]:
         self.reap()
@@ -225,9 +257,7 @@ class SolverAllocator:
             while have < want:
                 if blocked or not self._memory_allows():
                     if not blocked:
-                        self._emit(
-                            "spawn_blocked", {"challenge": code, "available_mb": self.probe.snapshot().available_mb}
-                        )
+                        self._emit("spawn_blocked", {"challenge": code, **self.memory_view()})
                     blocked = True
                     break
                 self._spawn(code)

@@ -33,6 +33,19 @@ def render_state(state: dict[str, Any]) -> str:
         f"- 时间: 已用 {_fmt_seconds(timing.get('elapsed_s'))}, 剩余 {_fmt_seconds(timing.get('remaining_s'))}"
     )
     lines.append(f"- 在线环境并发上限: {state.get('max_online_envs', '?')}")
+    swap_total = resources.get("swap_total_mb") or 0
+    if swap_total:
+        lines.append(
+            f"- Swap: 已用 {resources.get('swap_used_mb', 0)} MB / 共 {swap_total} MB（只作应急缓冲，不计入分配预算）"
+        )
+    if resources.get("oom_kills"):
+        lines.append(f"- 容器 OOM 次数: {resources.get('oom_kills')}")
+    gate = state.get("memory_gate")
+    if gate:
+        lines.append(
+            f"- 内存安全阀: 预留 {gate.get('reserve_mb', '?')} MB, 每 solver 估算 {gate.get('per_solver_mb', '?')} MB, "
+            f"按当前可用内存最多还可新增约 {gate.get('max_new_solvers', '?')} 个 solver"
+        )
     lines.append("")
     lines.append("## 每道题状态")
     for index, challenge in enumerate(state.get("challenges") or [], start=1):

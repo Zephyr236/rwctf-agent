@@ -24,7 +24,7 @@ from arena.graph.store import GraphError, GraphStore
 from arena.platform.arena import ArenaPlatformClient
 from arena.platform.base import ChallengeMeta, PlatformClient, PlatformError
 from arena.platform.proxy import PlatformProxyServer
-from arena.resources import make_probe
+from arena.resources import ResourceProbe, make_probe
 
 LOCAL_HOSTS = "127.0.0.1,localhost"
 BASE_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL", "TERM")
@@ -181,6 +181,13 @@ def _wait_for_completion(
         stop_event.wait(min(poll_interval_s, max(0.01, deadline - clock())))
 
 
+def _snapshot_view(probe: ResourceProbe) -> dict[str, object]:
+    try:
+        return probe.snapshot().to_dict()
+    except Exception:
+        return {}
+
+
 def _collect_results(graph_client: GraphClient, challenges: list[ChallengeMeta]) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for challenge in challenges:
@@ -322,6 +329,7 @@ def run_attempt(
         finished = clock()
         challenge_results = _collect_results(graph_client, challenges)
         solved = sum(1 for item in challenge_results if item["status"] == "completed")
+        resources_view = _snapshot_view(probe)
         report: dict[str, Any] = {
             "run_id": run_id,
             "status": status,
@@ -333,6 +341,7 @@ def run_attempt(
             "solved": solved,
             "challenges": challenge_results,
             "gateway": gateway.stats.snapshot(),
+            "resources": resources_view,
             "last_allocation": last_allocation,
         }
         (run_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

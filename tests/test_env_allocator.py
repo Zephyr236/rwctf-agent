@@ -1,0 +1,394 @@
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from arena.config import DispatcherConfig
+from arena.dispatcher.allocator import SolverAllocator
+from arena.dispatcher.envcontrol import OnlineEnvController
+from arena.platform.base import PlatformError
+from arena.resources import ResourceSnapshot
+
+
+class FakeClock:
+    def __init__(self, now: float = 1000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+# ---------------------------------------------------------------- env controller
+
+
+class FakeEnvPlatform:
+    def __init__(self) -> None:
+        self.starts: list[str] = []
+        self.closes: list[str] = []
+        self.start_error: Exception | None = None
+        self.close_error: Exception | None = None
+        self.gate: threading.Event | None = None
+
+    def start_env(self, code: str) -> dict:
+        self.starts.append(code)
+        if self.gate is not None:
+            self.gate.wait(timeout=5)
+        if self.start_error is not None:
+            raise self.start_error
+        return {"unique_code": code}
+
+    def close_env(self, code: str) -> dict:
+        self.closes.append(code)
+        if self.close_error is not None:
+            raise self.close_error
+        return {"closed": True}
+
+
+def test_env_controller_sync_lifecycle() -> None:
+    platform = FakeEnvPlatform()
+    clock = FakeClock()
+    events: list[tuple[str, dict]] = []
+    controller = OnlineEnvController(
+        platform,
+        max_online=2,
+        env_duration_s=30.0,
+        retry_s=5.0,
+        clock=clock,
+        on_event=lambda name, payload: events.append((name, payload)),
+        spawn_threads=False,
+    )
+    controller.reconcile(["a", "b", "c"])
+    assert platform.starts == ["a", "b"]
+    view = controller.state_view()
+    assert view["a"]["status"] == "ready" and view["a"]["epoch"] == 1
+    assert view["a"]["remaining_s"] == 30.0
+    assert "c" not in view or view["c"]["status"] == "idle"
+    controller.reconcile(["a"])
+    assert platform.closes == ["b"]
+    view = controller.state_view()
+    assert view["b"]["status"] == "idle" and view["b"]["started_at"] is None
+    clock.advance(31.0)
+    controller.reconcile(["a"])
+    assert "a" in platform.closes
+    assert controller.state_view()["a"]["status"] == "idle"
+    clock.advance(6.0)
+    controller.reconcile(["a"])
+    assert platform.starts == ["a", "b", "a"]
+    assert controller.state_view()["a"]["epoch"] == 2
+    controller.close_all()
+    assert platform.closes[-1] == "a"
+    assert controller.state_view()["a"]["status"] == "idle"
+    assert any(event[0] == "env_start" for event in events)
+    assert any(event[0] == "env_stop" for event in events)
+
+
+def test_env_controller_swap_closes_before_starting() -> None:
+    order: list[tuple[str, str]] = []
+
+    class OrderedPlatform(FakeEnvPlatform):
+        def start_env(self, code: str) -> dict:
+            order.append(("start", code))
+            return super().start_env(code)
+
+        def close_env(self, code: str) -> dict:
+            order.append(("close", code))
+            return super().close_env(code)
+
+    platform = OrderedPlatform()
+    controller = OnlineEnvController(platform, max_online=1, env_duration_s=30.0, retry_s=0.05, spawn_threads=False)
+    controller.reconcile(["a"])
+    assert platform.starts == ["a"]
+    controller.reconcile(["b"])
+    assert platform.closes == ["a"]
+    assert platform.starts == ["a", "b"]
+    assert order == [("start", "a"), ("close", "a"), ("start", "b")]
+    view = controller.state_view()
+    assert view["a"]["status"] == "idle" and view["b"]["status"] == "ready"
+    assert sum(1 for item in view.values() if item["status"] == "ready") == 1
+
+
+def test_env_controller_failures_and_retry() -> None:
+    platform = FakeEnvPlatform()
+    platform.start_error = PlatformError("busy")
+    clock = FakeClock()
+    events: list[tuple[str, dict]] = []
+    controller = OnlineEnvController(
+        platform,
+        max_online=1,
+        env_duration_s=30.0,
+        retry_s=5.0,
+        clock=clock,
+        on_event=lambda name, payload: events.append((name, payload)),
+        spawn_threads=False,
+    )
+    controller.reconcile(["a"])
+    view = controller.state_view()
+    assert view["a"]["status"] == "failed" and "busy" in view["a"]["last_error"]
+    controller.reconcile(["a"])
+    assert platform.starts == ["a"]
+    platform.start_error = None
+    clock.advance(6.0)
+    controller.reconcile(["a"])
+    assert platform.starts == ["a", "a"]
+    assert controller.state_view()["a"]["status"] == "ready"
+    platform.close_error = PlatformError("close failed")
+    controller.reconcile([])
+    view = controller.state_view()
+    assert view["a"]["status"] == "close_failed" and "close failed" in view["a"]["last_error"]
+    platform.close_error = None
+    controller.reconcile(["b"])
+    assert platform.starts == ["a", "a"]
+    clock.advance(6.0)
+    controller.reconcile(["b"])
+    view = controller.state_view()
+    assert view["a"]["status"] == "idle" and view["b"]["status"] == "ready"
+    assert any(event[0] == "env_start_failed" for event in events)
+
+
+def test_env_controller_async_start_cancel_and_error_paths() -> None:
+    platform = FakeEnvPlatform()
+    platform.gate = threading.Event()
+    controller = OnlineEnvController(platform, max_online=1, env_duration_s=30.0, retry_s=0.05, spawn_threads=True)
+    controller.reconcile(["a"])
+    deadline = time.time() + 2
+    while time.time() < deadline and "a" not in controller.state_view():
+        time.sleep(0.005)
+    assert controller.state_view()["a"]["status"] == "starting"
+    controller.reconcile([])
+    platform.gate.set()
+    deadline = time.time() + 3
+    while time.time() < deadline and controller.state_view()["a"]["status"] != "idle":
+        time.sleep(0.01)
+    assert controller.state_view()["a"]["status"] == "idle"
+    assert platform.starts == ["a"] and platform.closes == ["a"]
+    platform.gate = None
+    time.sleep(0.08)
+    controller.reconcile(["a"])
+    deadline = time.time() + 3
+    while time.time() < deadline and controller.state_view()["a"]["status"] != "ready":
+        time.sleep(0.01)
+    assert controller.state_view()["a"]["status"] == "ready"
+    controller.close_all()
+    assert controller.state_view()["a"]["status"] == "idle"
+    controller.close_all()
+
+
+def test_env_controller_unexpected_state_guard() -> None:
+    platform = FakeEnvPlatform()
+    controller = OnlineEnvController(platform, max_online=1, env_duration_s=30.0, spawn_threads=False)
+    controller.reconcile(["a"])
+    controller._states["a"].status = "idle"
+    controller._do_start("a")
+    assert controller.state_view()["a"]["status"] == "idle"
+
+
+# ---------------------------------------------------------------- allocator
+
+
+class FakeProc:
+    def __init__(self, pid: int, cmd: list[str], exit_on_terminate: bool = True) -> None:
+        self.pid = pid
+        self.cmd = list(cmd)
+        self._rc: int | None = None
+        self.terminated = False
+        self.killed = False
+        self.exit_on_terminate = exit_on_terminate
+
+    def poll(self) -> int | None:
+        return self._rc
+
+    def terminate(self) -> None:
+        self.terminated = True
+        if self.exit_on_terminate:
+            self._rc = 0
+
+    def kill(self) -> None:
+        self.killed = True
+        self._rc = -9
+
+
+class FakePopen:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.procs: list[FakeProc] = []
+        self.next_pid = 900000
+        self.exit_on_terminate = True
+
+    def __call__(self, cmd, **kwargs):
+        proc = FakeProc(self.next_pid, cmd, exit_on_terminate=self.exit_on_terminate)
+        self.next_pid += 1
+        self.calls.append({"cmd": list(cmd), "kwargs": kwargs})
+        self.procs.append(proc)
+        return proc
+
+
+class FakeProbe:
+    def __init__(self, available_mb: float = 4096.0) -> None:
+        self.available_mb = available_mb
+        self.rss: dict[int, float] = {}
+
+    def snapshot(self) -> ResourceSnapshot:
+        return ResourceSnapshot(total_mb=8192.0, available_mb=self.available_mb, cpu_count=4, load1=0.1, source="fake")
+
+    def process_rss_mb(self, pid: int) -> float:
+        return self.rss.get(pid, 0.0)
+
+
+def make_allocator(
+    tmp_path: Path,
+    *,
+    popen: FakePopen | None = None,
+    probe: FakeProbe | None = None,
+    clock=FakeClock,
+    challenge_order=None,
+    **overrides,
+) -> tuple[SolverAllocator, list, FakePopen]:
+    popen = popen or FakePopen()
+    probe = probe or FakeProbe()
+    events: list[tuple[str, dict]] = []
+    config = DispatcherConfig(
+        interval_s=overrides.get("interval_s", 1.0),
+        model_timeout_s=1.0,
+        memory_reserve_mb=overrides.get("memory_reserve_mb", 100.0),
+        per_solver_mb=overrides.get("per_solver_mb", 50.0),
+        env_retry_s=1.0,
+        close_grace_s=overrides.get("close_grace_s", 0.2),
+    )
+    clock_obj = clock() if isinstance(clock, type) else clock
+    allocator = SolverAllocator(
+        solver_env={
+            "ARENA_MODEL_API_KEY": "top-secret",
+            "ARENA_MODEL_API_KEY_FILE": "/x",
+            "ARENA_SOLVER_TOKEN": "solver-secret",
+            "ARENA_SOLVER_TOKEN_FILE": "/y",
+            "ARENA_SOLVER_API_BASE": "http://127.0.0.1:9",
+            "BENCHMARK_TOKEN": "bench-secret",
+            "KEEP": "1",
+            "PATH": "/usr/bin",
+            "ARENA_GRAPH_URL": "http://127.0.0.1:1",
+            "ARENA_MODEL_NAME": "m",
+        },
+        python_executable="python-test",
+        repo_root=Path("/repo"),
+        work_root=tmp_path / "work",
+        probe=probe,
+        config=config,
+        challenge_order=challenge_order or ["a", "b"],
+        clock=clock_obj,
+        on_event=lambda name, payload: events.append((name, payload)),
+        popen_factory=popen,
+        sleep=clock_obj.advance if hasattr(clock_obj, "advance") else (lambda _s: None),
+    )
+    return allocator, events, popen
+
+
+def test_allocator_spawn_env_and_paths(tmp_path: Path) -> None:
+    allocator, events, popen = make_allocator(tmp_path)
+    summary = allocator.reconcile({"a": 1, "b": 1}, set())
+    assert summary == {"spawned": 2, "stopped": 0, "active": 2}
+    assert allocator.running_counts() == {"a": 1, "b": 1}
+    call = popen.calls[0]
+    env = call["kwargs"]["env"]
+    for forbidden in (
+        "ARENA_MODEL_API_KEY",
+        "ARENA_MODEL_API_KEY_FILE",
+        "ARENA_SOLVER_TOKEN",
+        "ARENA_SOLVER_TOKEN_FILE",
+        "ARENA_SOLVER_API_BASE",
+        "BENCHMARK_TOKEN",
+    ):
+        assert forbidden not in env
+    assert "KEEP" not in env
+    assert env["PATH"] == "/usr/bin"
+    assert env["ARENA_GRAPH_URL"] == "http://127.0.0.1:1"
+    assert env["ARENA_MODEL_NAME"] == "m"
+    assert env["PYTHONPATH"].startswith("/repo")
+    assert "arena.solver.worker" in call["cmd"]
+    assert "--worker-id" in call["cmd"] and "solver-a-0" in call["cmd"]
+    assert call["kwargs"]["cwd"] == str(tmp_path / "work" / "a" / "lane-0")
+    assert (tmp_path / "work" / "a" / "lane-0").exists()
+    assert (tmp_path / "work" / "a" / "lane-0.log").exists()
+    assert any(event[0] == "solver_start" for event in events)
+
+
+def test_allocator_reconcile_stop_and_solved(tmp_path: Path) -> None:
+    allocator, _events, popen = make_allocator(tmp_path)
+    allocator.reconcile({"a": 2, "b": 1}, set())
+    assert len(allocator.active) == 3
+    summary = allocator.reconcile({"a": 1, "b": 0}, set())
+    assert summary["stopped"] == 2
+    assert allocator.running_counts() == {"a": 1}
+    assert all(proc.terminated for proc in popen.procs[-2:])
+    allocator.reconcile({"a": 2}, set())
+    assert allocator.running_counts() == {"a": 2}
+    summary = allocator.reconcile({"a": 2}, {"a"})
+    assert summary["stopped"] == 2
+    assert allocator.running_counts() == {}
+    allocator.reconcile({"zzz": 1}, set())
+    assert allocator.running_counts() == {}
+
+
+def test_allocator_dynamic_memory_gate(tmp_path: Path) -> None:
+    probe = FakeProbe(available_mb=4096.0)
+    allocator, _events, popen = make_allocator(tmp_path, probe=probe, memory_reserve_mb=0, per_solver_mb=0)
+    view = allocator.memory_view()
+    assert view["reserve_mb"] == pytest.approx(655.4, abs=0.2)
+    assert view["per_solver_mb"] == pytest.approx(64.0)
+    assert view["max_new_solvers"] == int((4096.0 - 655.36) // 64.0)
+    allocator.reconcile({"a": 1}, set())
+    proc = popen.procs[0]
+    probe.rss[proc.pid] = 100.0
+    view2 = allocator.memory_view()
+    assert view2["per_solver_mb"] == pytest.approx(150.0)
+
+
+def test_allocator_memory_gate(tmp_path: Path) -> None:
+    probe = FakeProbe(available_mb=160.0)
+    allocator, events, _popen = make_allocator(tmp_path, probe=probe, memory_reserve_mb=100.0, per_solver_mb=50.0)
+    summary = allocator.reconcile({"a": 3}, set())
+    assert summary["spawned"] == 1
+    assert any(event[0] == "spawn_blocked" for event in events)
+    probe.available_mb = 1000.0
+    summary = allocator.reconcile({"a": 3}, set())
+    assert summary["spawned"] == 2
+    assert allocator.running_counts() == {"a": 3}
+
+
+def test_allocator_reap_stats_and_hard_kill(tmp_path: Path) -> None:
+    clock = FakeClock()
+    popen = FakePopen()
+    probe = FakeProbe()
+    allocator, events, _ = make_allocator(tmp_path, popen=popen, probe=probe, clock=clock, close_grace_s=0.2)
+    allocator.reconcile({"a": 1}, set())
+    proc = popen.procs[0]
+    probe.rss[proc.pid] = 20.0
+    stats = allocator.stats()
+    assert stats[0]["rss_mb"] == 20.0
+    proc._rc = 0
+    allocator.reap()
+    assert allocator.active == {}
+    assert any(event[0] == "solver_exit" for event in events)
+    popen.exit_on_terminate = False
+    allocator.reconcile({"a": 1}, set())
+    second = popen.procs[-1]
+    allocator.reconcile({"a": 0}, set())
+    assert second.terminated is True and second.killed is False
+    allocator.reap()
+    clock.advance(0.3)
+    allocator.reap()
+    assert second.killed is True
+    allocator.stop_all()
+    assert allocator.active == {}
+
+
+def test_allocator_stop_all(tmp_path: Path) -> None:
+    clock = FakeClock()
+    allocator, _events, popen = make_allocator(tmp_path, clock=clock)
+    allocator.reconcile({"a": 2}, set())
+    allocator.stop_all()
+    assert allocator.active == {}
+    assert all(proc.terminated for proc in popen.procs)

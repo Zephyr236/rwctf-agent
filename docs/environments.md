@@ -137,7 +137,8 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
 | `ARENA_RESOURCE_PROBE` | 否（默认 `host`） | `host` / `cgroup` |
 | `ARENA_RUNS_DIR` | 否（默认 `runs`） | 运行产物目录 |
 | `ARENA_MODEL_TIMEOUT_S`、`ARENA_BOOTSTRAP_TIMEOUT_S`、`ARENA_EXPLORE_TIMEOUT_S`、`ARENA_REASON_TIMEOUT_S`、`ARENA_WRAP_TIMEOUT_S`、`ARENA_HEARTBEAT_INTERVAL_S`、`ARENA_MAX_TURNS`、`ARENA_BASH_AUTO_BG_S`、`ARENA_BASH_MAX_TIMEOUT_S`、`ARENA_IDLE_BACKOFF_S`、`ARENA_JOBS_LIMIT` | 否 | 运行时行为参数（有默认值） |
-| `ARENA_DISPATCH_INTERVAL_S`、`ARENA_DISPATCH_MODEL_TIMEOUT_S`、`ARENA_MEMORY_RESERVE_MB`、`ARENA_PER_SOLVER_MB`、`ARENA_ENV_RETRY_S`、`ARENA_CLOSE_GRACE_S` | 否 | Dispatcher 参数（有默认值） |
+| `ARENA_DISPATCH_INTERVAL_S`、`ARENA_DISPATCH_MODEL_TIMEOUT_S`、`ARENA_ENV_RETRY_S`、`ARENA_CLOSE_GRACE_S` | 否 | Dispatcher 参数（有默认值） |
+| `ARENA_MEMORY_RESERVE_MB`、`ARENA_PER_SOLVER_MB` | 否 | 内存安全阀覆盖值；默认 0 表示自动（预留=上限的 8%、限制在 256–1024MB；每 solver=实测平均 RSS×1.5，下限 64MB） |
 
 运行期由 runner 额外向 solver 子进程注入：`ARENA_GRAPH_URL`、`ARENA_GATEWAY_URL`、`ARENA_PLATFORM_PROXY_URL`、
 `ARENA_ATTEMPT_DEADLINE` 以及上面的超时/行为参数；模型 key、平台 token（`ARENA_SOLVER_TOKEN`、
@@ -159,6 +160,10 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
   3. `docker run --rm --network host --memory=5g --cpus=4 --env-file <env> -v <run_dir>:/data rwctf-image --minutes ... --run-id ...`。
 - **容器内**：只运行参赛智能体；Graph Store / Model Gateway / Dispatcher / Solver 子进程都在同一容器内，
   solver 工作目录在 `/data/runs/...`；模型 key 与平台 token 通过运行时 env 注入，不写入镜像。
-- **资源**：`--memory` 对应 cgroup 限额，ResourceProbe 走 `cgroup` 模式，Dispatcher 看到的就是容器可用内存；
-  OOM 会杀死整个容器，因此限额需留余量并依赖 Dispatcher 的内存安全阀。
+- **资源**：`--memory` 对应 cgroup 限额，ResourceProbe 走 `cgroup` 模式；可用内存 = 上限 −（已用 − 可回收缓存
+  `file`/`slab_reclaimable`）。内存安全阀默认动态计算：预留 = 上限的 8%（256–1024MB），每个新 solver 预计占用 =
+  现有 solver 实测平均 RSS × 1.5（下限 64MB），并把“当前还能新增约 N 个 solver”显示给 Dispatcher。
+- **swap 与 OOM**：ResourceProbe 读取 `memory.swap.max/current` 与 `memory.events` 的 OOM 次数并展示，
+  但 swap **不计入 solver 分配预算**（只作突发峰值缓冲）。solver 子进程的 `oom_score_adj=500`、runner 主进程
+  `-500`，极端情况下优先牺牲单个 solver 而不是主进程；本地测试可选 `--memory-swap` 给 1GB 缓冲（依赖主机 swap）。
 - **正式赛**：使用同一镜像/入口；平台按 hosted_agent 方式注入配置并启动容器，无需 browser-use/participant API。
