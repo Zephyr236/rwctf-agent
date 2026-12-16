@@ -314,3 +314,16 @@ def test_concurrent_claims_only_one_wins() -> None:
         thread.join()
     assert results.count("claimed") == 1
     assert results.count("conflict") == 7
+
+
+def test_create_project_bootstrap_disabled(tmp_path: Path) -> None:
+    store = GraphStore(tmp_path / "g.db")
+    try:
+        detail = store.create_project("p1", "P1", "origin", "goal", bootstrap_enabled=False)
+        assert detail.project.bootstrap_enabled is False
+        assert detail.intents == ()
+        # 禁用 bootstrap 时后续仍可手动创建普通 intent
+        intent = store.create_intent("p1", ["origin"], "manual", "w1", worker="w1")
+        assert intent.status == "working"
+    finally:
+        store.close()

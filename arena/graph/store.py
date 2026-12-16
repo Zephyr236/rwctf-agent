@@ -291,16 +291,17 @@ class GraphStore:
                 "INSERT INTO facts(project_id, id, description, seq) VALUES (?, ?, ?, ?)",
                 (project_id, "goal", goal, 2),
             )
-            bootstrap_id = self._next_id(project_id, "intent", "i")
-            self._conn.execute(
-                "INSERT INTO intents(project_id, id, to_fact_id, description, creator, worker, "
-                "last_heartbeat_at, created_at, concluded_at) VALUES (?, ?, NULL, ?, ?, NULL, NULL, ?, NULL)",
-                (project_id, bootstrap_id, BOOTSTRAP_DESCRIPTION, BOOTSTRAP_CREATOR, now_iso),
-            )
-            self._conn.execute(
-                "INSERT INTO intent_sources(project_id, intent_id, fact_id, ord) VALUES (?, ?, ?, 0)",
-                (project_id, bootstrap_id, "origin"),
-            )
+            if bootstrap_enabled:
+                bootstrap_id = self._next_id(project_id, "intent", "i")
+                self._conn.execute(
+                    "INSERT INTO intents(project_id, id, to_fact_id, description, creator, worker, "
+                    "last_heartbeat_at, created_at, concluded_at) VALUES (?, ?, NULL, ?, ?, NULL, NULL, ?, NULL)",
+                    (project_id, bootstrap_id, BOOTSTRAP_DESCRIPTION, BOOTSTRAP_CREATOR, now_iso),
+                )
+                self._conn.execute(
+                    "INSERT INTO intent_sources(project_id, intent_id, fact_id, ord) VALUES (?, ?, ?, 0)",
+                    (project_id, bootstrap_id, "origin"),
+                )
             self._conn.commit()
             return self._detail_locked(project_id)
 
