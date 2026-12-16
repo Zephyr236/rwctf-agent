@@ -184,13 +184,17 @@ class OnlineEnvController:
             for rec in self._states.values():
                 rec.desired = False
             for code, rec in list(self._states.items()):
-                if rec.status in ("ready", "failed", "expired"):
+                if rec.status in ("ready", "failed", "expired", "close_failed"):
                     self._schedule_close_locked(code, "shutdown")
             threads = list(self._threads)
         for thread in threads:
             thread.join(timeout=5)
         with self._lock:
-            leftover = [code for code, rec in self._states.items() if rec.status == "ready"]
+            leftover = [
+                code
+                for code, rec in self._states.items()
+                if rec.status in ("ready", "failed", "expired", "close_failed", "closing")
+            ]
         for code in leftover:
             self._do_close(code, "shutdown")
         with self._lock:

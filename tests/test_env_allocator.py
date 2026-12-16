@@ -177,6 +177,20 @@ def test_env_controller_async_start_cancel_and_error_paths() -> None:
     controller.close_all()
 
 
+def test_env_controller_close_all_retries_close_failed() -> None:
+    platform = FakeEnvPlatform()
+    controller = OnlineEnvController(platform, max_online=1, env_duration_s=30.0, retry_s=5.0, spawn_threads=False)
+    controller.reconcile(["a"])
+    platform.close_error = PlatformError("close failed")
+    controller.reconcile([])
+    assert controller.state_view()["a"]["status"] == "close_failed"
+    platform.close_error = None
+    controller.close_all()
+    view = controller.state_view()
+    assert view["a"]["status"] == "idle"
+    assert platform.closes == ["a", "a"]
+
+
 def test_env_controller_unexpected_state_guard() -> None:
     platform = FakeEnvPlatform()
     controller = OnlineEnvController(platform, max_online=1, env_duration_s=30.0, spawn_threads=False)
