@@ -79,6 +79,20 @@
   3. 给 Dispatcher 的模型请求留出优先通道（独立配额/优先队列），避免被 solver 请求挤到超时；
   4. 补对应测试（状态包含网关指标；并发调整逻辑；优先级）。
 
+### OBS-ctr2-07（高）内存安全阀重复计算已有 solver 占用，59 个 solver 时误拦新增
+
+- **现象**：04:50:37 UTC 调度把 solver 目标提高到 72（总和），但 `spawn_blocked`：
+  `avail=4174.0 reserve=409.6 per=64.0 max_new=58`，实际 active 到 59 后不再允许新增。
+- **证据**：`arena/dispatcher/allocator.py` 的 `_memory_allows()` 用
+  `required = reserve + per_solver * (len(self.active) + 1)` 与 `snapshot.available_mb` 比较；
+  但 `available_mb` 是**已扣除当前 solver 实际占用后的可用内存**，再乘 `len(active)` 等于把已有 solver
+  重复计算一遍（而且按估算 64MB/个 > 实测平均约 30MB/个，提前触发拦截）。
+  `memory_view()` 的 `max_new_solvers = (available - reserve) // per_solver` 同样没有考虑 active 占用，
+  显示「还可新增约 58 个」与真实「已无法新增」不一致。
+- **修复方向**：新增一个 solver 只应校验 `available_mb - reserve >= per_solver_mb`（已有占用已经在
+  available 里扣除）；`max_new_solvers` 应换算为真实还能新增数并考虑当前 active/预留；补测试
+  （active=59、available≈4.17GB 时按实测仍应放行，而不是因重复计数被拦）。
+
 ## 此前 live-1 汇总（已完成修复的部分）
 
 - 环境 API 客户端超时（wait=30 vs 30s）导致 start/close 误判：已把默认超时改为 90s，结果以平台状态核对。
