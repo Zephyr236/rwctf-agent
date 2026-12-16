@@ -146,3 +146,26 @@ LLM 审查 agent；并在下一轮测评中用上表指标验证，避免只靠�
 
 下一轮测评（待执行）：按实验 A/B/C 顺序验证；先跑实验 A（仅超时配置）或直接按本批改动跑 60 分钟测评，
 对比 ctr-2 基线指标。
+
+## 5. ctr-4（新模型提供商）待执行调整（本轮 attempt 结束后实施）
+
+来源：ctr-4 运行观察（`docs/observations.md` OBS-ctr4-01…06）及用户确认的方向：
+
+1. **solver token 隔离（高）**：solver 目前可通过 `/proc/1/environ` 读取 runner 的 `ARENA_SOLVER_TOKEN`
+   绕过 Dispatcher 直接调平台 `/challenges/start`。修复：runner 启动后从自身 environ 清除敏感变量（保存在
+   内存/私有 fd）；或 solver 以非 root uid 运行并限制 `/proc/1/environ` 读取。补验证测试。
+2. **网关自适应并发（高，用户要求“不写死 20”）**：去掉固定并发假设；环境变量只给硬上限/初始值，网关按
+   上游反馈 AIMD 调整有效并发（连续成功逐步加、遇到 429/限流减半退避），并把有效并发、在途、排队、限流
+   次数展示给 Dispatcher；上游错误文本里的 limit 仅作软参考。补单测。
+3. **bootstrap/explore 边分析边产生 Intent（高，用户要求“不要求 bootstrap 变快”）**：
+   `declare_intent`/`declare_intents` 变为 bootstrap/explore 中可随时调用的普通工具（不影响最终收尾工具），
+   提示词要求发现独立子问题立即 declare，让空闲 solver 认领；补测试（中途 declare 后其他 worker 可认领，
+   任务仍必须 conclude_fact 收尾）。
+4. **reason 超时/限流治理（高）**：ctr-4 中 10 次 reason 9 次超时，仅 1 次成功；精简 reason 图输入（摘要/
+   最新 Fact 而非全量），reason 单独优先通道/更长超时，配合自适应并发。
+5. **镜像工具预装（中）**：补 z3-solver、sympy、pycryptodome、scapy、beautifulsoup4、jq、sqlite3、john/hashcat、
+   fcrackzip、ropper/checksec/one_gadget、php-cli/mariadb-client 等高频工具；更新 Dockerfile 与文档。
+6. **环境粘性扩展（低）**：reason 租约持有/最近 Fact 更新也算活跃，避免 bootstrap/reason 阶段被换环境。
+
+执行顺序：2/3（架构）+ 1（安全边界）优先，4/5/6 随后；每项补测试、更新 ledger/observations，跑完整门禁
+（ruff、自定义 lint、密钥扫描、覆盖率 ≥95%、变异测试 ≥80%、5 个 LLM 审查 agent），再重建镜像跑下一轮测评。
