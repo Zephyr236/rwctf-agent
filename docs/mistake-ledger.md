@@ -211,7 +211,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 来源：运行分析（ctr-4，OBS-ctr4-05）
 - 症状 / 问题：运行中日志 Missing module: scapy/Crypto/Cython；缺 z3/sympy/numpy/scipy/bs4/lxml/jq/sqlite3/john/hashcat/fcrackzip/php-cli/mysql 客户端/clang 等，运行期 pip 安装慢且不稳定。
 - 修复：已修：Dockerfile 预装上述工具并创建 uid 1000 solver 用户。
-- 测试：容器重建后 `import z3, sympy, scapy, Crypto, numpy, bs4, lxml` 与工具命令检查（构建验证）。
+- 测试：容器重建后 `import z3, sympy, scapy, Crypto, numpy, scipy, bs4, lxml, PIL` 全部通过（用 Crypto 别名链接）；jq/sqlite3/fcrackzip/hashcat/john/php/mysql/clang 与 uid 1000 solver 用户已装。
 - lint 规则：无法静态检测（由镜像构建/冒烟验证覆盖）。
 - 状态：fixed
 

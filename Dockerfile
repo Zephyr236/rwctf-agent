@@ -23,6 +23,7 @@ RUN rm -f /etc/apt/sources.list.d/* \
         nodejs default-jdk-headless php-cli default-mysql-client \
         jq sqlite3 fcrackzip hashcat john \
     && useradd -u 1000 -m -s /bin/bash solver \
+    && ln -s /usr/lib/python3/dist-packages/Cryptodome /usr/lib/python3/dist-packages/Crypto \
     && rm -rf /var/lib/apt/lists/*
 
 COPY arena /opt/arena/arena
