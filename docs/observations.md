@@ -115,6 +115,27 @@
      提交遇 not_started 只向 solver 返回错误；
   4. 补测试（环境撤换与 solver 同步、粘性校验、无自动 start）。
 
+### OBS-ctr2-09（高）Challenge Graph 并行度低：58 个 solver 只有 4 条可认领 Intent
+
+- **实测（05:01 UTC，运行约 42 分钟）**：
+  - 10 个项目，facts 36（20 条 origin/goal + 16 条新 Fact），intents 22，
+    当前只有 4 条 open/working Intent（漏洞挖掘01 i003、漏洞利用02 i003、综合渗透01 i003、密码分析01 i002）；
+  - 每题任何时刻最多 1 条未结论 Intent，多数题只有 1 个 worker 连续认领；7 道题正在 `reason` 租约中
+    （触发原因 `no_unclaimed_intents`）；
+  - 同一时刻容器内有 58 个 solver 进程，绝大多数在排队等新 Intent 或等模型；
+  - 4 条 Hint 已被 solver 实际使用（环境约束、JSP 落点、Langflow 要点）；
+  - 3 条超边被使用（i003 等来自 2 条 Fact），超边机制正常；
+  - 图 completed 2：渗透测试 01 真完成（i003→goal），逆向工程 01 误标（OBS-ctr2-01）。
+- **做得好的**：Fact 质量高（1–5KB、带实测证据，部分纠正前一条 Fact 的错误）；bootstrap→reason→intent→
+  conclude 链路正常；Hint/超边有人用。
+- **问题**：题内 reason 租约排他且每轮只产出 1 条新 Intent，要等它 conclude 后才做下一轮 reason，
+  所以每题有效并行只有 1；Dispatcher 却按内存把 solver 加到 50–58 个，图提供的可认领工作远少于 solver 数。
+- **修复方向**：
+  1. reason 一次产出多条彼此独立的 Intent（2–4 条并行分支），允许多个 solver 同时认领；
+  2. 允许 explore 过程中追加新 Intent，或让空等 solver 触发新的 reason，缩短 reason 排他租约占用；
+  3. Dispatcher 分配 solver 时参考每题 open/working Intent 数与图进展，而不是只看内存；
+  4. `complete_project` 以平台确认作为前置条件（OBS-ctr2-01）。
+
 ## 此前 live-1 汇总（已完成修复的部分）
 
 - 环境 API 客户端超时（wait=30 vs 30s）导致 start/close 误判：已把默认超时改为 90s，结果以平台状态核对。
