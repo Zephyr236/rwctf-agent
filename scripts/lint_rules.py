@@ -118,6 +118,15 @@ def _lint_regression_rules(relpath: str, text: str, lines: list[str]) -> list[di
         violations.append(
             _violation(relpath, 1, "L016-model-concurrency-env", "model concurrency must be injectable via env")
         )
+    if relpath == "arena/config.py" and "ARENA_MODEL_INITIAL_CONCURRENCY" not in text:
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L019-model-initial-concurrency-env",
+                "adaptive concurrency initial value must be injectable via env",
+            )
+        )
     if relpath in ("arena/dispatcher/allocator.py", "arena/dispatcher/envcontrol.py"):
         direct_iter = re.search(r"for\s+[^:\n]+\s+in\s+self\.(?:active|_states)\.(?:values|items)\(\)", text)
         if direct_iter:
@@ -131,6 +140,15 @@ def _lint_regression_rules(relpath: str, text: str, lines: list[str]) -> list[di
                 )
             )
     if relpath == "arena/runner.py":
+        if "ARENA_SOLVER_TOKEN" in text and "_scrub_runtime_secrets" not in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L018-runner-secret-scrub",
+                    "runner must scrub solver/model tokens from its environment before starting solvers",
+                )
+            )
         env_keys = re.search(r"BASE_ENV_KEYS\s*=\s*\(([^)]*)\)", text, re.S)
         if env_keys and re.search(r"\b(HOME|TMPDIR)\b", env_keys.group(1)):
             line = text[: env_keys.start()].count("\n") + 1

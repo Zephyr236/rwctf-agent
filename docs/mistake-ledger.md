@@ -166,7 +166,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：`docs/observations.md` OBS-ctr4-01；容器内 `/proc/1/environ` 可读且含 token。
 - 修复：已修：runner 启动后立即从自身 os.environ 清除 ARENA_SOLVER_TOKEN/ARENA_MODEL_API_KEY/BENCHMARK_TOKEN 等；Dockerfile 创建 uid 1000 用户并按 ARENA_SOLVER_UID/GID 以非 root 启动 solver（allocator 支持 user/group 并把 workdir chown 给 solver）。
 - 测试：tests/test_runner_e2e.py::test_scrub_runtime_secrets_removes_credentials；tests/test_env_allocator.py::test_allocator_drops_privileges_when_configured。
-- lint 规则：无法静态检测（由行为测试与容器验证覆盖）。
+- lint 规则：L018-runner-secret-scrub（runner 涉及 ARENA_SOLVER_TOKEN 时必须存在 _scrub_runtime_secrets；正反例见 tests/test_scripts.py::test_lint_source_secret_scrub_and_initial_concurrency_rules）。
 - 状态：fixed
 
 ### M-012 固定并发上限与上游限流不匹配
@@ -178,7 +178,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：ctr-4 lane 日志 rate_limit_error 与网关健康快照。
 - 修复：已修：gateway 新增 AdaptiveLimiter（AIMD：连续成功达到当前有效并发 +1，429 限流减半），/health 暴露 effective_concurrency/rate_limits；状态展示给 Dispatcher；env 增加可选 ARENA_MODEL_INITIAL_CONCURRENCY，硬上限仅作边界由环境注入。
 - 测试：tests/test_gateway.py::test_adaptive_limiter_aimd_and_priority_slots、test_gateway_shrinks_effective_concurrency_on_429；tests/test_config.py::test_initial_concurrency_and_solver_uid_config。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L019-model-initial-concurrency-env（config 必须保留 ARENA_MODEL_INITIAL_CONCURRENCY 注入；正反例同 test_scripts 上述测试）。
 - 状态：fixed
 
 ### M-013 bootstrap/explore 中途不能产出新 Intent

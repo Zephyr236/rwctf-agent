@@ -21,7 +21,10 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class ModelConfig:
-    """模型接入配置；allowed_models 为白名单（INV-1），api_key 不进入 repr 与 public_view。"""
+    """模型接入配置；allowed_models 为白名单（INV-1），api_key 不进入 repr 与 public_view。
+
+    max_concurrency 是环境注入的硬上限；initial_concurrency=0 表示从硬上限起步，否则为网关自适应并发初值。
+    """
 
     name: str
     base_url: str

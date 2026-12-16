@@ -229,6 +229,7 @@ class OnlineEnvController:
                 if rec.status in ("ready", "failed", "expired", "close_failed"):
                     self._schedule_close_locked(code, "shutdown")
             threads = list(self._threads)
+        # 必须在锁外 join：后台 _do_start/_do_close 线程会获取同一把 _lock，持锁等待会死锁。
         for thread in threads:
             thread.join(timeout=5)
         with self._lock:

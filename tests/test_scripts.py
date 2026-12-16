@@ -432,7 +432,8 @@ def test_lint_source_more_regression_rules() -> None:
     assert "L016-model-concurrency-env" in {
         item["rule"] for item in lint_rules.lint_source("arena/config.py", "max_concurrency = 8\n")
     }
-    assert lint_rules.lint_source("arena/config.py", 'x = "ARENA_MODEL_MAX_CONCURRENCY"\n') == []
+    good_cfg = 'x = "ARENA_MODEL_MAX_CONCURRENCY"\ny = "ARENA_MODEL_INITIAL_CONCURRENCY"\n'
+    assert lint_rules.lint_source("arena/config.py", good_cfg) == []
     bad_iter = "for handle in self.active.values():\n    pass\n"
     assert "L017-dict-iteration-snapshot" in {
         item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_iter)
@@ -441,3 +442,18 @@ def test_lint_source_more_regression_rules() -> None:
         'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nfor handle in list(self.active.values()):\n    pass\n'
     )
     assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_iter) == []
+
+
+def test_lint_source_secret_scrub_and_initial_concurrency_rules() -> None:
+    bad_runner = 'token = "ARENA_SOLVER_TOKEN"\n'
+    assert "L018-runner-secret-scrub" in {
+        item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
+    }
+    good_runner = 'BASE_ENV_KEYS = ("PATH",)\ndef _scrub_runtime_secrets():\n    pass\nARENA_SOLVER_TOKEN = 1\n'
+    rules = {item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)}
+    assert "L018-runner-secret-scrub" not in rules
+    bad_cfg = 'x = "ARENA_MODEL_MAX_CONCURRENCY"\n'
+    rules = {item["rule"] for item in lint_rules.lint_source("arena/config.py", bad_cfg)}
+    assert "L019-model-initial-concurrency-env" in rules
+    good_cfg = 'x = "ARENA_MODEL_MAX_CONCURRENCY"\ny = "ARENA_MODEL_INITIAL_CONCURRENCY"\n'
+    assert lint_rules.lint_source("arena/config.py", good_cfg) == []
