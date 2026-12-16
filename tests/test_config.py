@@ -39,6 +39,18 @@ def test_hosted_run_mode_config(tmp_path: Path) -> None:
     config = load_env_config(valid_env(tmp_path, ARENA_RUN_MODE="hosted"))
     assert config.run_mode == "hosted"
     assert config.validate() is None
+    from arena.runner import _solver_env
+
+    env = _solver_env(
+        config,
+        graph_url="http://127.0.0.1:1",
+        gateway_url="http://127.0.0.1:2/v1",
+        platform_proxy_url="http://127.0.0.1:3",
+        deadline=123.0,
+        source_env={"PATH": "/usr/bin"},
+    )
+    assert env["ARENA_PLATFORM_PROXY_URL"] == "http://127.0.0.1:3"
+    assert not any("access" in key.lower() or "browser" in key.lower() for key in env)
 
 
 def test_public_view_hides_secrets(tmp_path: Path) -> None:

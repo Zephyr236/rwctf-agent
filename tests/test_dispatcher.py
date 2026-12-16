@@ -245,13 +245,25 @@ def test_env_controller_sync_lifecycle() -> None:
 
 
 def test_env_controller_swap_closes_before_starting() -> None:
-    platform = FakeEnvPlatform()
+    order: list[tuple[str, str]] = []
+
+    class OrderedPlatform(FakeEnvPlatform):
+        def start_env(self, code: str) -> dict:
+            order.append(("start", code))
+            return super().start_env(code)
+
+        def close_env(self, code: str) -> dict:
+            order.append(("close", code))
+            return super().close_env(code)
+
+    platform = OrderedPlatform()
     controller = OnlineEnvController(platform, max_online=1, env_duration_s=30.0, retry_s=0.05, spawn_threads=False)
     controller.reconcile(["a"])
     assert platform.starts == ["a"]
     controller.reconcile(["b"])
     assert platform.closes == ["a"]
     assert platform.starts == ["a", "b"]
+    assert order == [("start", "a"), ("close", "a"), ("start", "b")]
     view = controller.state_view()
     assert view["a"]["status"] == "idle" and view["b"]["status"] == "ready"
     assert sum(1 for item in view.values() if item["status"] == "ready") == 1

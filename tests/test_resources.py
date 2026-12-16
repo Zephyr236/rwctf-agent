@@ -66,6 +66,7 @@ def test_cgroup_probe_unbounded_and_fallbacks(tmp_path: Path) -> None:
     write(root / "cpu.max", "max 100000\n")
     snap = CgroupProbe(cgroup_root=root, proc_root=proc).snapshot()
     assert snap.total_mb == pytest.approx(8192.0)
+    assert snap.available_mb == pytest.approx(4096.0)
     assert snap.cpu_count >= 1
 
 

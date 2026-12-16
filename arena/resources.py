@@ -100,17 +100,17 @@ class CgroupProbe:
     def process_rss_mb(self, pid: int) -> float:
         return _read_rss_mb(self.proc_root, pid)
 
-    def _limit_mb(self, total_mb: float) -> float:
+    def _limit_mb(self) -> float | None:
         try:
             raw = (self.cgroup_root / "memory.max").read_text(encoding="utf-8").strip()
         except OSError:
-            return total_mb
+            return None
         if raw == "max":
-            return total_mb
+            return None
         try:
             return float(raw) / (1024.0 * 1024.0)
         except ValueError:
-            return total_mb
+            return None
 
     def _current_mb(self) -> float:
         try:
@@ -149,13 +149,14 @@ class CgroupProbe:
 
     def snapshot(self) -> ResourceSnapshot:
         host_total, host_available = _read_meminfo(self.proc_root)
-        limit = self._limit_mb(host_total)
-        current = self._current_mb()
-        inactive = self._inactive_file_mb()
-        used = max(0.0, current - inactive)
-        available = max(0.0, limit - used)
-        if limit <= 0:
+        limit = self._limit_mb()
+        if limit is None or limit <= 0:
             limit, available = host_total, host_available
+        else:
+            current = self._current_mb()
+            inactive = self._inactive_file_mb()
+            used = max(0.0, current - inactive)
+            available = max(0.0, limit - used)
         return ResourceSnapshot(
             total_mb=limit,
             available_mb=min(available, limit),
