@@ -447,3 +447,41 @@ def test_platform_proxy_target_info_endpoint() -> None:
         assert missing["container_addr"] == [] and missing["is_completed"] is False
     finally:
         proxy.stop()
+
+
+def test_download_file_external_url_does_not_send_platform_token(fake_platform: FakePlatform) -> None:
+    seen: list[dict] = []
+
+    class ExternalFileServer:
+        def __init__(self) -> None:
+            class Handler(BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args):
+                    return
+
+                def do_GET(self):
+                    seen.append(dict(self.headers))
+                    body = b"hello"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+            self.thread.start()
+            self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+        def stop(self) -> None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.thread.join(timeout=5)
+
+    external = ExternalFileServer()
+    try:
+        client = make_client(fake_platform.base_url + "/openapi/v1")
+        entry = FileEntry(name="ext", path="ext", size=5, type="file", url=external.url + "/file")
+        assert client.download_file("c-online", entry) == b"hello"
+        assert "Authorization" not in seen[0] and "BENCHMARK_TOKEN" not in seen[0]
+    finally:
+        external.stop()

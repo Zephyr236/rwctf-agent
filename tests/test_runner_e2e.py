@@ -268,8 +268,9 @@ def test_hosted_profile_runs_without_browser_use(tmp_path: Path, model_server: M
         stop_event=threading.Event(),
         poll_interval_s=0.05,
     )
-    assert report["status"] in ("completed", "deadline")
-    assert report["total"] == 2
+    assert report["status"] == "completed"
+    assert report["total"] == 2 and report["solved"] == 2
+    assert not hasattr(config, "access_file")
 
 
 def test_runner_stopped_and_deadline(tmp_path: Path, model_server: ModelServer) -> None:

@@ -34,7 +34,7 @@ class ModelConfig:
     max_concurrency: int = 8
     max_retries: int = 3
     retry_backoff_s: float = 1.0
-    extra_headers: tuple[tuple[str, str], ...] = ()
+    extra_headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     initial_concurrency: int = 0
 
     def validate(self) -> None:

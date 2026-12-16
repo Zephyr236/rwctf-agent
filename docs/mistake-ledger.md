@@ -261,3 +261,13 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 测试：tests/test_dispatcher.py::test_dispatcher_sticky_envs_protects_working_challenges（无 solver 时释放）。
 - lint 规则：L026-sticky-env-protection（保留 _sticky_envs 存在性检查；has_worker 语义由行为测试覆盖）。
 - 状态：fixed
+
+### M-020 平台 token 被发往外部下载 URL + 平台状态不可用时误报 solved
+
+- 日期：2026-12-16
+- 来源：CI LLM 审查（agent2 INV-8 / INV-10）
+- 症状 / 问题：`download_file` 对 `entry.url` 的绝对外部 URL 也带 `Authorization`/`BENCHMARK_TOKEN`；`platform_completed` 为 None 时 `_collect_results` 直接沿用图状态，`solved` 可能把未确认的图状态算成已解出。
+- 修复：已修：`ArenaPlatformClient._request` 仅在目标与 base_url 同源时发送 token 头；`_collect_results` 在平台状态不可用时把 completed 记为 `unverified_completed`，report 新增 `platform_confirmed`；`ModelConfig.extra_headers` 设 repr=False。
+- 测试：tests/test_platform.py::test_download_file_external_url_does_not_send_platform_token；tests/test_runner_e2e.py hosted profile 断言 completed 且不依赖 access/browser。
+- lint 规则：无法静态检测（由行为测试覆盖）。
+- 状态：fixed

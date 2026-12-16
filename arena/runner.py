@@ -210,11 +210,11 @@ def _scrub_runtime_secrets() -> None:
 
 
 def _make_env_hint(platform_client: PlatformClient, graph_client: GraphClient) -> Callable[[str, str, str], None]:
-    """生成环境 Hint 回调：在重建/启动提示后追加当前目标地址后写入图。"""
+    """生成环境 Hint 回调：环境重建/启动提示时调用平台查询并追加当前 container_addr 后写入图。"""
 
     def add_env_hint(code: str, content: str, creator: str) -> None:
         try:
-            if "已重新创建" in content or "启动" in content:
+            if content.startswith("环境已重新创建") or content.startswith("环境启动"):
                 info = _challenge_target(platform_client, code)
                 if info.get("container_addr"):
                     content = f"{content} 当前 container_addr={', '.join(info['container_addr'])}"
@@ -300,7 +300,7 @@ def _collect_results(
                 else ("unverified_completed" if graph_status == "completed" else graph_status)
             )
         else:
-            status = graph_status
+            status = "unverified_completed" if graph_status == "completed" else graph_status
         results.append(
             {
                 "code": challenge.code,
@@ -315,8 +315,6 @@ def _collect_results(
     return results
 
 
-# 编排一次 attempt：启动本地服务与 Dispatcher/solver，等待完成/截止/停止，收集结果并写报告。
-# finally 中关闭所有本地服务；平台环境由 env_controller.close_all() 负责回收。
 def run_attempt(
     config: EnvConfig,
     *,
@@ -328,6 +326,10 @@ def run_attempt(
     stop_event: threading.Event | None = None,
     poll_interval_s: float = 0.2,
 ) -> dict[str, Any]:
+    """编排一次 attempt：启动本地服务、Dispatcher 与 solver，等待完成/截止/停止并写 report.json。
+
+    finally 中关闭所有本地服务；平台环境由 env_controller.close_all() 负责回收。
+    """
     config.validate()
     _scrub_runtime_secrets()
     stop_event = stop_event or threading.Event()
@@ -442,6 +444,7 @@ def run_attempt(
             "solved": solved,
             "challenges": challenge_results,
             "gateway": gateway.stats.snapshot(),
+            "platform_confirmed": platform_completed is not None,
             "resources": resources_view,
             "last_allocation": last_allocation,
         }

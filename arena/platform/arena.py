@@ -20,6 +20,7 @@ from arena.platform.base import (
     SubmitResult,
 )
 
+# 这些状态表示平台侧的临时失败；start/close/submit 均由平台保证幂等，因此可以安全重试。
 RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504}
 
 
@@ -50,8 +51,11 @@ class ArenaPlatformClient:
     def __repr__(self) -> str:
         return f"ArenaPlatformClient(base_url={self.base_url!r})"
 
-    def _headers(self, has_body: bool) -> dict[str, str]:
-        headers = {"Authorization": f"Bearer {self._token}", "BENCHMARK_TOKEN": self._token}
+    def _headers(self, has_body: bool, *, include_auth: bool = True) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if include_auth:
+            headers["Authorization"] = f"Bearer {self._token}"
+            headers["BENCHMARK_TOKEN"] = self._token
         if has_body:
             headers["Content-Type"] = "application/json"
         return headers
@@ -67,12 +71,15 @@ class ArenaPlatformClient:
         expect_json: bool = True,
     ) -> Any:
         url = path if absolute else self.base_url + path
+        base_parts = urllib.parse.urlsplit(self.base_url)
+        url_parts = urllib.parse.urlsplit(url)
+        same_origin = (base_parts.scheme, base_parts.netloc) == (url_parts.scheme, url_parts.netloc)
         if params:
             query = {key: value for key, value in params.items() if value is not None}
             if query:
                 url = f"{url}?{urllib.parse.urlencode(query)}"
         data = None if json_body is None else json.dumps(json_body).encode("utf-8")
-        headers = self._headers(data is not None)
+        headers = self._headers(data is not None, include_auth=same_origin)
         last_error: Exception | None = None
         for attempt in range(self.max_retries + 1):
             request = urllib.request.Request(url, data=data, headers=headers, method=method)

@@ -114,8 +114,8 @@
   - hosted 环境：平台部署运行并注入 `BENCHMARK_TOKEN`、solver API 地址、模型配置等，进程自动启动。
 - **参赛智能体运行时不需要 browser-use、不操作控制台、不调用 participant API**；这些操作只属于开发智能体在
   interactive 测试环境中的测试准备。
-- 平台 token 只存在于 runner/Dispatcher 进程；solver 通过本地 Platform Proxy 提交 flag（代理负责
-  `challenge_not_started` 时补 start），环境开关仍由 Dispatcher 统一控制。
+- 平台 token 只存在于 runner/Dispatcher 进程；solver 通过本地 Platform Proxy 提交 flag、查询完成状态与当前
+  目标地址（target_info）；代理不提供环境启停接口，环境开关统一由 Dispatcher 控制。
 - solver API 的 base URL、鉴权方式、字段细节由适配器处理，不写死在核心。
 - 凭据只来自环境注入或环境指定的仓库外来源（不写死路径），不进 Git、不进图、不进 prompt、不进日志；
   attempt 的接入配置在启动 solver 进程时通过进程环境注入。
