@@ -102,7 +102,7 @@ class OnlineEnvController:
                         rec.status = "expired"
                         if self._on_hint is not None:
                             self._safe_hint(
-                                code, "环境达到运行时长上限即将关闭并重建，请重新查询平台获取新的 container_addr。"
+                                code, "环境达到运行时长上限即将关闭并重建，请重新查询平台获取新的目标地址。"
                             )
                         self._schedule_close_locked(code, "expired")
                 elif rec.status == "close_failed" and now >= rec.retry_after:
@@ -161,7 +161,7 @@ class OnlineEnvController:
                 if rec.epoch > 1 and self._on_hint is not None:
                     self._safe_hint(
                         code,
-                        "环境已重新创建（旧地址可能已失效），请重新查询平台 list_challenges 获取新的 container_addr。",
+                        "环境已重新创建（旧地址可能已失效），请重新查询平台获取新的目标地址。",
                     )
             else:
                 rec.status = "closing"

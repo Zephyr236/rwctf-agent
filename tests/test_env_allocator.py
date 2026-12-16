@@ -438,9 +438,11 @@ def test_env_controller_writes_hints_on_expiry_and_restart() -> None:
     clock.advance(31.0)
     controller.reconcile(["a"])
     assert any("即将关闭并重建" in content for _, content, _ in hints)
+    assert not any("container_addr" in content or "list_challenges" in content for _, content, _ in hints)
     clock.advance(6.0)
     controller.reconcile(["a"])
     assert any("已重新创建" in content for _, content, _ in hints)
+    assert not any("container_addr" in content or "list_challenges" in content for _, content, _ in hints)
     controller.reconcile(["b"])
     assert any("已由调度器关闭" in content for _, content, _ in hints)
 
@@ -469,9 +471,11 @@ def test_env_controller_hint_callback_failure_is_ignored() -> None:
 
 def test_allocator_drops_privileges_when_configured(tmp_path: Path) -> None:
     allocator, _events, popen = make_allocator(tmp_path, solver_uid=1000, solver_gid=1000)
-    allocator.reconcile({"a": 1}, set())
-    kwargs = popen.calls[0]["kwargs"]
-    assert kwargs["user"] == 1000 and kwargs["group"] == 1000
+    allocator.reconcile({"a": 2, "b": 1}, set())
+    uids = sorted(call["kwargs"]["user"] for call in popen.calls)
+    gids = sorted(call["kwargs"]["group"] for call in popen.calls)
+    assert uids == [1000, 1001, 1002]
+    assert gids == [1000, 1001, 1002]
     plain, _plain_events, plain_popen = make_allocator(tmp_path / "plain")
     plain.reconcile({"a": 1}, set())
     assert "user" not in plain_popen.calls[0]["kwargs"]

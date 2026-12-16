@@ -152,7 +152,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 症状 / 问题：ctr-4 中 30 分钟到期把正在解综合渗透02（已进 Langflow RCE）的靶机关闭并换了新 IP；漏洞挖掘01/渗透测试02 在 bootstrap 刚完、无 working Intent 时被换出且 solver 继续空跑；tick 时模型超时还会阻塞环境 reconcile。
 - 根因：env 固定时长到期回收；粘性只看 working Intent（bootstrap/reason 空窗期不保护）；换环境不写 Hint、不撤 solver；模型调用失败/超时阻塞 reconcile。
 - 证据：`docs/observations.md` OBS-ctr4-07；ctr-4 runlog（12:47、12:55 环境切换事件）与 facts。
-- 修复：已修：粘性扩展为 working/unclaimed Intent、reason 租约、已有探索结论（recent_concluded）都算活跃且优先保留；envcontrol 在到期/关闭/重建时写 Hint（提示新地址需重新查询）；Dispatcher tick 在调模型前先用上次 desired 调和环境；reason 与 Dispatcher 使用 priority 模型客户端。
+- 修复：已修：粘性扩展为 working/unclaimed Intent、reason 租约、已有探索结论（recent_concluded）都算活跃且优先保留；envcontrol 在到期/关闭/重建时写通用 Hint（不硬编码平台字段，提示重新查询目标地址）；Dispatcher tick 在调模型前先用上次 desired 调和环境；reason 与 Dispatcher 使用 priority 模型客户端；reason 输入改为精简图摘要（business.md 同步更新）。
 - 测试：tests/test_dispatcher.py::test_dispatcher_sticky_envs_protects_working_challenges、test_dispatcher_tick_emits_sticky_event；tests/test_env_allocator.py::test_env_controller_writes_hints_on_expiry_and_restart、test_env_controller_hint_callback_failure_is_ignored。
 - lint 规则：无法静态检测（由行为测试与运行验证覆盖）。
 - 状态：fixed
@@ -164,7 +164,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 症状 / 问题：渗透测试02/综合渗透02 的 Fact 记录从 /proc/1/environ 读到 ARENA_SOLVER_API_BASE/TOKEN 并直连平台 /challenges/start，绕过 Dispatcher 环境控制。
 - 根因：runner 与 solver 同 uid=root，进程环境变量对所有进程可读；白名单只过滤 spawn 给 solver 的 env。
 - 证据：`docs/observations.md` OBS-ctr4-01；容器内 `/proc/1/environ` 可读且含 token。
-- 修复：已修：runner 启动后立即从自身 os.environ 清除 ARENA_SOLVER_TOKEN/ARENA_MODEL_API_KEY/BENCHMARK_TOKEN 等；Dockerfile 创建 uid 1000 用户并按 ARENA_SOLVER_UID/GID 以非 root 启动 solver（allocator 支持 user/group 并把 workdir chown 给 solver）。
+- 修复：已修：runner 启动后立即从自身 os.environ 清除 ARENA_SOLVER_TOKEN/ARENA_MODEL_API_KEY/BENCHMARK_TOKEN 等；Dockerfile 创建 uid 1000 用户并按 ARENA_SOLVER_UID/GID 以非 root 启动 solver；每个 solver 分配独立 uid/gid（base+offset），workdir 与日志私有（父目录 0711、workdir 0700、日志 0600）且仅该 solver 可访问，防止读到其他 solver 的目录/日志。
 - 测试：tests/test_runner_e2e.py::test_scrub_runtime_secrets_removes_credentials；tests/test_env_allocator.py::test_allocator_drops_privileges_when_configured。
 - lint 规则：L018-runner-secret-scrub（runner 涉及 ARENA_SOLVER_TOKEN 时必须存在 _scrub_runtime_secrets；正反例见 tests/test_scripts.py::test_lint_source_secret_scrub_and_initial_concurrency_rules）。
 - 状态：fixed

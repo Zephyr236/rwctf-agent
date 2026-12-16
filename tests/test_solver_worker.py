@@ -258,6 +258,7 @@ def test_worker_reason_noop_releases_lease(tmp_path: Path, graph_env: GraphClien
     reason_prompt = model.calls[0]["messages"][1]["content"]
     assert "working direction" in reason_prompt
     assert "f001" in reason_prompt
+    assert "# 图摘要" in reason_prompt
 
 
 def test_worker_claim_conflict_falls_back_to_reason(tmp_path: Path, graph_env: GraphClient) -> None:

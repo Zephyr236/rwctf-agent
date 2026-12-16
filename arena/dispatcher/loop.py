@@ -107,6 +107,7 @@ class Dispatcher:
         working = sum(1 for i in intents if i.get("to") is None and i.get("worker") is not None)
         reason = detail["project"].get("reason")
         reason_active = isinstance(reason, dict) and bool(reason.get("worker"))
+        # 除 bootstrap 收尾（i001）外已有探索结论，说明该题正在推进而不是刚建图。
         recent_concluded = sum(1 for i in intents if i.get("to") is not None and i.get("id") != "i001")
         recent = [fact["description"][:160] for fact in facts[-2:]]
         completed = detail["project"]["status"] == "completed"

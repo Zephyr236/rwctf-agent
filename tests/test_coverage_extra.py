@@ -191,7 +191,7 @@ def test_worker_graph_export_errors_release(tmp_path: Path, graph: GraphClient) 
     assert released["worker"] is None
     client.claim_reason("ch1", "w1", "trigger")
     worker._run_reason(detail)
-    # reason 使用精简图摘要，不再依赖 export；模型无输出时会兜底 release_reason。
+    # reason 使用精简图摘要（不调用 export）；模型返回 noop 后 reason 租约释放。
     assert client.get_project("ch1")["project"]["reason"] is None
 
 

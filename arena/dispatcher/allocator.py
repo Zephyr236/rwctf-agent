@@ -5,6 +5,7 @@ solver 只继承白名单环境变量，独立进程组运行，OOM 优先级高
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -114,10 +115,31 @@ class SolverAllocator:
         self.active: dict[str, SolverHandle] = {}
         self._stopping: list[tuple[SolverHandle, float]] = []
         self._lanes: dict[str, int] = {}
+        self._uid_offset = 0
 
     def _emit(self, name: str, payload: dict[str, Any]) -> None:
         if self._on_event is not None:
             self._on_event(name, payload)
+
+    def _isolate_workdir(self, workdir: Path, log_path: Path, uid: int, gid: int) -> None:
+        """把 workdir 交给该 solver 的独立 uid，限制父目录只能穿越、日志仅 root 可读。"""
+        for parent in (self.work_root, workdir.parent):
+            try:
+                os.chmod(parent, 0o711)
+            except OSError:
+                continue
+        for path in [workdir, *workdir.rglob("*")]:
+            try:
+                os.lchown(path, uid, gid)
+            except OSError:
+                continue
+        with contextlib.suppress(OSError):
+            os.chmod(workdir, 0o700)
+        try:
+            log_path.touch(exist_ok=True)
+            os.chmod(log_path, 0o600)
+        except OSError:
+            pass
 
     def _spawn(self, code: str) -> SolverHandle:
         lane = self._lanes.get(code, 0)
@@ -142,25 +164,27 @@ class SolverAllocator:
             str(workdir),
         ]
         env = dict(self._env)
-        # 每个 solver 拥有独立的 HOME/TMPDIR，避免通过共享家目录交换或读取文件（INV-6）。
+        # 每个 solver 拥有独立的 HOME/TMPDIR，避免通过共享目录交换或读取文件（INV-6）。
         tmp_dir = workdir / ".tmp"
         tmp_dir.mkdir(parents=True, exist_ok=True)
+        solver_uid: int | None = None
+        solver_gid: int | None = None
         if self.config.solver_uid is not None:
-            gid = self.config.solver_gid if self.config.solver_gid is not None else self.config.solver_uid
-            for path in [workdir, *workdir.rglob("*")]:
-                try:
-                    os.chown(path, self.config.solver_uid, gid)
-                except OSError:
-                    continue
+            # 每个 solver 分配独立数字 uid/gid（不必在 /etc/passwd 中），互相读不到对方 workdir/日志/proc。
+            offset = self._uid_offset
+            self._uid_offset += 1
+            solver_uid = self.config.solver_uid + offset
+            solver_gid = self.config.solver_gid if self.config.solver_gid is not None else self.config.solver_uid
+            solver_gid += offset
+            self._isolate_workdir(workdir, log_path, solver_uid, solver_gid)
         env["HOME"] = str(workdir)
         env["TMPDIR"] = str(tmp_dir)
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = str(self.repo_root) + (os.pathsep + existing if existing else "")
         extra: dict[str, Any] = {}
-        if self.config.solver_uid is not None:
-            extra["user"] = self.config.solver_uid
-        if self.config.solver_gid is not None:
-            extra["group"] = self.config.solver_gid
+        if solver_uid is not None:
+            extra["user"] = solver_uid
+            extra["group"] = solver_gid
         # start_new_session 让 solver 与 bash 子任务同属一个进程组，停止时整组清理。
         try:
             with open(log_path, "ab") as log_handle:
@@ -175,6 +199,7 @@ class SolverAllocator:
                     **extra,
                 )
         except (PermissionError, OSError):
+            # 非 root 开发环境无法 setuid：退回到同 uid 运行，但仍保留独立 workdir/HOME/TMPDIR。
             if "user" not in extra and "group" not in extra:
                 raise
             with open(log_path, "ab") as log_handle:

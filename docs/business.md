@@ -91,7 +91,8 @@
   - hint；读写时执行心跳超时清理；导出 YAML/JSON（title、origin、goal、hints、facts、intents）。
 - 初始每个 challenge 的图：`origin` = 题目信息（题号、标题、类别、题面要点、附件清单、在线目标地址）；
   `goal` = 提交正确 flag / 全部 flag 通过平台校验。
-- 图导出给 solver 的内容：整张图 YAML；reason 另给 `fact_ids`、`open_intents` 数组。
+- 图导出给 solver 的内容：整张图 YAML；reason 另给 `fact_ids`、`open_intents` 数组，并用精简图摘要
+  （Fact/Intent/Hint 截断，完整内容可用 read_graph 工具读取）以缩短输入与延迟。
 
 ### 2.4 Model Gateway
 
