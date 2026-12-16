@@ -249,6 +249,26 @@
     一次（decrease_window_s），窗口过后再减；补测试。
 
 
+
+## 2026-12-16 ctr-6 容器内测评（attempt `01a2802e-18be-7c88-b62f-6972432e5c5b`，因粘性死锁手动打断于约 44 分钟）
+
+- 关键正向验证：
+  - **target_info 修复生效**：综合渗透02 的 bootstrap Fact 以“目标入口 10.201.0.249:80 是 Langflow 1.2.0…”开头，
+    并已获得 CVE-2025-3248 RCE、内网 Redis/Jenkins 侦察结果；在线题不再缺目标地址；
+  - **渗透测试01 解出**（19:19:20 平台 correct=True，约 30 分钟），完成边落入图中（completed 1/10）；
+  - 环境到期 Hint 正确写入（3 题各一条“达到运行时长上限即将关闭并重建”）；
+  - 多 Intent 并行良好（facts 38、intents 46、17 working）；环境到期后自动续期启动成功（19:20:56/19:21:22/19:21:26）；
+  - 自适应并发与 Dispatcher 偶发超时仍存在（2 次 timeout）。
+- **OBS-ctr6-01（高）粘性环境 deadlock：无 solver 的阻塞题仍锁住环境槽**：
+  - 19:26–19:30 Dispatcher 连续 3 次想换出漏洞挖掘01 的环境（该题曾有 3 条 unclaimed Intent，但所有 solver 已被
+    调度撤走=0，且 f002 记录 target_info 显示环境曾经 stopped/代理失败），但 `_sticky_envs` 只看
+    working/unclaimed Intent/reason，不看是否有实际 solver，于是每次都强行保留 → 环境槽被阻塞题占着，
+    有 3 个 solver 的漏洞利用01 无法获得环境。平台后来显示该题环境已 available，但 0 solver 也没人能推进。
+  - 修复（已完成）：`_sticky_envs` 增加 `has_worker` 条件（当前 solver_count>0 或拟分配 solvers[code]>0 才粘性保留）；
+    0 solver 的题环境可以释放给其他题；补测试。
+- 另外观察到：调度撤销某题所有 solver 后，该题环境仍被粘性锁住是死锁组合；修复后两者一致。
+
+
 ## 此前 live-1 汇总（已完成修复的部分）
 
 - 环境 API 客户端超时（wait=30 vs 30s）导致 start/close 误判：已把默认超时改为 90s，结果以平台状态核对。

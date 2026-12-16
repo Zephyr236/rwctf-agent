@@ -250,3 +250,14 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - lint 规则：L023-adaptive-limiter-debounce（gateway 必须含 `_decrease_window_s` 与窗口判断；正反例同 test_lint_source_ctr5_new_rules）。
 - 状态：fixed
 
+### M-019 粘性环境对 0 solver 阻塞题死锁（严重）
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-6，OBS-ctr6-01）
+- 症状 / 问题：漏洞挖掘01 已无 solver（调度撤走）但仍有 unclaimed Intent，粘性规则把其环境锁住，Dispatcher 连续 3 次想换出失败，环境槽被阻塞题占着。
+- 根因：`_sticky_envs` 只看 working/unclaimed Intent/reason/concluded，不看当前与拟分配是否有实际 solver。
+- 证据：`docs/observations.md` OBS-ctr6-01；ctr-6 runlog 19:26–19:30 env_sticky_kept。
+- 修复：已修：`_sticky_envs` 增加 `has_worker` 条件（solver_count>0 或拟分配 solvers[code]>0），0 solver 题环境可释放。
+- 测试：tests/test_dispatcher.py::test_dispatcher_sticky_envs_protects_working_challenges（无 solver 时释放）。
+- lint 规则：L026-sticky-env-protection（保留 _sticky_envs 存在性检查；has_worker 语义由行为测试覆盖）。
+- 状态：fixed

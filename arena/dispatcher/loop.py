@@ -196,8 +196,17 @@ class Dispatcher:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
 
-    def _sticky_envs(self, proposed: list[str], state: dict[str, Any], solved: set[str]) -> list[str]:
-        """未解出且仍有活跃 Intent/reason 租约/探索结论的题，其已有环境优先保留，防止解题中途被换走。"""
+    def _sticky_envs(
+        self,
+        proposed: list[str],
+        state: dict[str, Any],
+        solved: set[str],
+        solvers: dict[str, int] | None = None,
+    ) -> list[str]:
+        """未解出、有实际干活 solver 且仍有活跃 Intent/reason/探索结论的题，其已有环境优先保留。
+
+        若该题当前和拟分配都没有 solver（例如全部 solver 已撤走），则释放其环境，避免阻塞的题白占槽位。
+        """
         previous = list((self.last_allocation or {}).get("envs", []))
         entries = {entry["code"]: entry for entry in state.get("challenges", [])}
         sticky: list[str] = []
@@ -206,6 +215,9 @@ class Dispatcher:
                 continue
             entry = entries.get(code)
             if not entry or not entry.get("online"):
+                continue
+            has_worker = int(entry.get("solver_count", 0)) > 0 or int((solvers or {}).get(code, 0)) > 0
+            if not has_worker:
                 continue
             graph_state = entry.get("graph") or {}
             active = (
@@ -254,7 +266,7 @@ class Dispatcher:
                 if code not in allocation["solvers"]:
                     allocation["solvers"][code] = int(previous["solvers"].get(code, 0))
         proposed_envs = list(allocation["envs"])
-        allocation["envs"] = self._sticky_envs(proposed_envs, _state, solved)
+        allocation["envs"] = self._sticky_envs(proposed_envs, _state, solved, allocation.get("solvers", {}))
         if allocation["envs"] != proposed_envs:
             self._event(
                 "env_sticky_kept",

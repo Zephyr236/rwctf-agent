@@ -450,8 +450,8 @@ def test_dispatcher_sticky_envs_protects_working_challenges(tmp_path: Path, grap
     dispatcher.last_allocation = {"solvers": {"ch1": 1}, "envs": ["ch1"], "reason": "old"}
     state = {
         "challenges": [
-            {"code": "ch1", "online": True, "graph": {"working_intents": 1}},
-            {"code": "ch2", "online": True, "graph": {"working_intents": 0}},
+            {"code": "ch1", "online": True, "solver_count": 1, "graph": {"working_intents": 1}},
+            {"code": "ch2", "online": True, "solver_count": 1, "graph": {"working_intents": 0}},
         ]
     }
     assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch1", "ch2"]
@@ -469,6 +469,9 @@ def test_dispatcher_sticky_envs_protects_working_challenges(tmp_path: Path, grap
     state["challenges"][0]["graph"]["recent_concluded"] = 0
     state["challenges"][0]["graph"]["unclaimed_intents"] = 1
     assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch1", "ch2"]
+    # 没有实际 solver（当前与拟分配都为 0）：不再锁住环境，避免阻塞题白占槽位。
+    state["challenges"][0]["solver_count"] = 0
+    assert dispatcher._sticky_envs(["ch2"], state, set(), {"ch1": 0, "ch2": 1}) == ["ch2"]
 
 
 def test_dispatcher_solved_provider_and_gateway_metrics(tmp_path: Path, graph_client: GraphClient) -> None:
