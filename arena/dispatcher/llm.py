@@ -75,15 +75,16 @@ def parse_allocation(
     if not isinstance(envs_raw, list):
         return None
     envs: list[str] = []
+    env_limit = max(0, max_envs)
     for item in envs_raw:
+        if len(envs) >= env_limit:
+            break
         if not isinstance(item, str):
             continue
         code = _match_code(item, online_list)
         if code is None or code in envs:
             continue
         envs.append(code)
-        if len(envs) >= max(0, max_envs):
-            break
     reason_raw = data.get("reason", "")
     reason = reason_raw.strip() if isinstance(reason_raw, str) else ""
     return {"solvers": solvers, "envs": envs, "reason": reason}
