@@ -595,6 +595,7 @@ def test_config_validation_branches() -> None:
         "ARENA_MAX_ONLINE_ENVS": "1",
         "ARENA_ENV_DURATION_S": "10",
         "ARENA_ATTEMPT_DURATION_S": "10",
+        "ARENA_SOLVER_UID": "1000",
         "ARENA_MODEL_RETRY_BACKOFF_S": "abc",
     }
     with pytest.raises(ConfigError):

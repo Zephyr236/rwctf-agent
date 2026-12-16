@@ -45,7 +45,8 @@ def _coerce_int(value: Any) -> int | None:
 def parse_allocation(
     text: str, *, codes: Iterable[str], online_codes: Iterable[str], max_envs: int
 ) -> dict[str, Any] | None:
-    """提取并校验模型 JSON：题号严格匹配、数量为非负整数、envs 仅在线题并去重截断；无效返回 None。"""
+    """提取并校验模型 JSON：顶层结构非法返回 None；未知题号/非整数或负数量/非法 envs 项跳过，
+    envs 仅保留在线题并去重截断到 max_envs。"""
     if not isinstance(text, str):
         return None
     start = text.find("{")

@@ -479,3 +479,15 @@ def test_allocator_drops_privileges_when_configured(tmp_path: Path) -> None:
     plain, _plain_events, plain_popen = make_allocator(tmp_path / "plain")
     plain.reconcile({"a": 1}, set())
     assert "user" not in plain_popen.calls[0]["kwargs"]
+
+
+def test_env_controller_stale_start_still_closes_platform_env() -> None:
+    platform = FakeEnvPlatform()
+    controller = OnlineEnvController(platform, max_online=1, env_duration_s=30.0, spawn_threads=False)
+    controller.reconcile(["a"])
+    assert controller.state_view()["a"]["status"] == "ready"
+    # 模拟平台启动响应到达前状态已被其他路径改成 closing/idle：必须补关已启动的平台环境。
+    controller._states["a"].status = "idle"
+    controller._do_start("a")
+    assert platform.closes == ["a"]
+    assert controller.state_view()["a"]["status"] == "idle"

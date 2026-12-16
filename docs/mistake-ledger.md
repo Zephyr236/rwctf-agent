@@ -164,7 +164,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 症状 / 问题：渗透测试02/综合渗透02 的 Fact 记录从 /proc/1/environ 读到 ARENA_SOLVER_API_BASE/TOKEN 并直连平台 /challenges/start，绕过 Dispatcher 环境控制。
 - 根因：runner 与 solver 同 uid=root，进程环境变量对所有进程可读；白名单只过滤 spawn 给 solver 的 env。
 - 证据：`docs/observations.md` OBS-ctr4-01；容器内 `/proc/1/environ` 可读且含 token。
-- 修复：已修：runner 启动后立即从自身 os.environ 清除 ARENA_SOLVER_TOKEN/ARENA_MODEL_API_KEY/BENCHMARK_TOKEN 等；Dockerfile 创建 uid 1000 用户并按 ARENA_SOLVER_UID/GID 以非 root 启动 solver；每个 solver 分配独立 uid/gid（base+offset），workdir 与日志私有（父目录 0711、workdir 0700、日志 0600）且仅该 solver 可访问，防止读到其他 solver 的目录/日志。
+- 修复：已修：runner 启动后立即从自身 os.environ 清除 ARENA_SOLVER_TOKEN/ARENA_MODEL_API_KEY/BENCHMARK_TOKEN 等；`ARENA_SOLVER_UID` 设为必需注入（Dockerfile 默认 1000），每个 solver 分配独立 uid/gid（base+offset），workdir 与日志私有（父目录 0711、workdir 0700、日志 0600）且仅该 solver 可访问，防止读到其他 solver 的目录/日志。
 - 测试：tests/test_runner_e2e.py::test_scrub_runtime_secrets_removes_credentials；tests/test_env_allocator.py::test_allocator_drops_privileges_when_configured。
 - lint 规则：L018-runner-secret-scrub（runner 涉及 ARENA_SOLVER_TOKEN 时必须存在 _scrub_runtime_secrets；正反例见 tests/test_scripts.py::test_lint_source_secret_scrub_and_initial_concurrency_rules）。
 - 状态：fixed

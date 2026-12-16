@@ -123,6 +123,7 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
 | 变量 | 必填 | 含义 |
 |---|---|---|
 | `ARENA_RUN_MODE` | 否（默认 `local-interactive`） | 运行形态：`local-interactive` / `hosted` |
+| `ARENA_SOLVER_UID`、`ARENA_SOLVER_GID` | 是（GID 可选，默认同 UID） | solver 子进程降权用的起始 uid/gid（每个 solver +1 独立分配）；容器镜像默认注入 1000 |
 | `ARENA_SOLVER_API_BASE` | 是 | solver API base URL |
 | `ARENA_SOLVER_TOKEN` / `ARENA_SOLVER_TOKEN_FILE` | 是（二选一） | solver token 或包含 token 的文件路径 |
 | `ARENA_MODEL_NAME` | 是 | 模型名（必须在允许列表内） |

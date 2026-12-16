@@ -18,6 +18,7 @@ def valid_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "ARENA_ENV_DURATION_S": "1800",
         "ARENA_ATTEMPT_DURATION_S": "18000",
         "ARENA_RUNS_DIR": str(tmp_path / "runs"),
+        "ARENA_SOLVER_UID": "1000",
     }
     env.update(overrides)
     return env
@@ -148,6 +149,14 @@ def test_initial_concurrency_and_solver_uid_config(tmp_path: Path) -> None:
     assert cfg.model.initial_concurrency == 4
     cfg2 = load_env_config(valid_env(tmp_path, ARENA_SOLVER_UID="1000", ARENA_SOLVER_GID="1001"))
     assert cfg2.dispatcher.solver_uid == 1000 and cfg2.dispatcher.solver_gid == 1001
+    missing_uid = valid_env(tmp_path)
+    missing_uid.pop("ARENA_SOLVER_UID")
+    try:
+        load_env_config(missing_uid)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("ARENA_SOLVER_UID must be required")
     for bad in ({"ARENA_MODEL_INITIAL_CONCURRENCY": "99"}, {"ARENA_SOLVER_UID": "abc"}):
         try:
             load_env_config(valid_env(tmp_path, **bad))

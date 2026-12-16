@@ -19,6 +19,7 @@ def valid_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "ARENA_ENV_DURATION_S": "60",
         "ARENA_ATTEMPT_DURATION_S": "120",
         "ARENA_RUNS_DIR": str(tmp_path / "runs"),
+        "ARENA_SOLVER_UID": "1000",
     }
     env.update(overrides)
     return env

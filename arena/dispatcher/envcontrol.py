@@ -134,7 +134,7 @@ class OnlineEnvController:
             self._do_start(code)
 
     def _do_start(self, code: str) -> None:
-        """调用平台启动；失败转 failed 并按 retry_s 冷却，启动成功但已不再 desired 时立即关闭。"""
+        """调用平台启动；失败转 failed 并按 retry_s 冷却；若状态已变或不再 desired 则立即关闭。"""
         try:
             self.platform.start_env(code)
         except Exception as exc:
@@ -148,10 +148,11 @@ class OnlineEnvController:
         close_now = False
         with self._lock:
             rec = self._ensure(code)
-            # 等待平台响应期间状态可能已被关闭流程/reconcile 改成 closing 等，放弃本次启动结果。
+            # 等待平台响应期间状态可能已被关闭流程/reconcile 改成 closing/idle 等；平台环境此时已真实启动，
+            # 必须补一次关闭，否则会泄漏仍在占并发名额的环境。
             if rec.status != "starting":
-                return
-            if rec.desired:
+                close_now = True
+            elif rec.desired:
                 rec.status = "ready"
                 rec.started_at = self.clock()
                 rec.epoch += 1

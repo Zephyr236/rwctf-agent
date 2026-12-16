@@ -319,7 +319,7 @@ def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
         per_solver_mb=_float(env, "ARENA_PER_SOLVER_MB", 0.0),
         env_retry_s=_float(env, "ARENA_ENV_RETRY_S", 10.0),
         close_grace_s=_float(env, "ARENA_CLOSE_GRACE_S", 15.0),
-        solver_uid=_optional_int(env, "ARENA_SOLVER_UID"),
+        solver_uid=_required_int(env, "ARENA_SOLVER_UID"),
         solver_gid=_optional_int(env, "ARENA_SOLVER_GID"),
     )
     config = EnvConfig(

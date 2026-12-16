@@ -93,8 +93,9 @@ class GatewayStats:
 class AdaptiveLimiter:
     """动态并发限制器：按上游限流反馈 AIMD 调整有效并发，而不是写死外部并发上限。
 
-    正常请求最多使用 effective-1 个槽位（为 Dispatcher 的 priority 请求留 1 个）；连续成功达到
-    effective 次后有效并发 +1（不超过 maximum），收到 429/限流则减半并清零成功计数。
+    正常请求使用 effective-1 个槽位（为 priority 请求留 1 个），当 maximum 或 effective 为 1 时
+    normal limit 取 1（无处预留）；连续成功达到 effective 次后有效并发 +1（不超过 maximum），
+    收到 429/限流则减半并清零成功计数。
     """
 
     def __init__(self, maximum: int, initial: int | None = None) -> None:
