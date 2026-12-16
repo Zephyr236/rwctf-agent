@@ -61,35 +61,8 @@ def _nesting_depth(node: ast.AST, depth: int = 0) -> int:
     return max_depth
 
 
-def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
+def _lint_regression_rules(relpath: str, text: str, lines: list[str]) -> list[dict[str, Any]]:
     violations: list[dict[str, Any]] = []
-    lines = text.splitlines()
-    is_core = relpath.startswith("arena/") or relpath.startswith("scripts/")
-    is_tests = relpath.startswith("tests/")
-    if relpath.startswith("arena/"):
-        for index, line in enumerate(lines, start=1):
-            if "# lint-allow" in line:
-                continue
-            for name, pattern in ENV_LITERAL_PATTERNS:
-                if pattern.search(line):
-                    violations.append(
-                        _violation(relpath, index, f"L001-{name}", "environment-specific literal in core")
-                    )
-            if FLAG_LITERAL_PATTERN.search(line):
-                violations.append(_violation(relpath, index, "L002-flag-literal", "flag-like literal in core code"))
-    if is_core:
-        for index, line in enumerate(lines, start=1):
-            if "# lint-allow" in line:
-                continue
-            if SECRET_LOG_PATTERN.search(line):
-                violations.append(_violation(relpath, index, "L003-secret-log", "possible secret printed or logged"))
-    if is_tests:
-        for index, line in enumerate(lines, start=1):
-            if "# lint-allow" in line:
-                continue
-            for name, pattern in TEST_FORBIDDEN_PATTERNS:
-                if pattern.search(line):
-                    violations.append(_violation(relpath, index, f"L004-{name}", "forbidden pattern in tests"))
     if relpath in ("arena/platform/proxy.py", "arena/solver/tools.py"):
         start_pattern = re.compile(r"\bstart_env\b|['\"]/start['\"]")
         for index, line in enumerate(lines, start=1):
@@ -131,6 +104,32 @@ def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
         violations.append(
             _violation(relpath, line, "L013-dispatcher-traceback", "dispatcher unexpected errors must record traceback")
         )
+    if relpath == "arena/solver/tools.py" and text.count("self._require_platform_completed()") < 2:
+        line = next((i for i, item in enumerate(lines, start=1) if "_tool_complete_project" in item), 1)
+        violations.append(
+            _violation(
+                relpath,
+                line,
+                "L015-complete-platform-check",
+                "completion tools must call _require_platform_completed()",
+            )
+        )
+    if relpath == "arena/config.py" and "ARENA_MODEL_MAX_CONCURRENCY" not in text:
+        violations.append(
+            _violation(relpath, 1, "L016-model-concurrency-env", "model concurrency must be injectable via env")
+        )
+    if relpath in ("arena/dispatcher/allocator.py", "arena/dispatcher/envcontrol.py"):
+        direct_iter = re.search(r"for\s+[^:\n]+\s+in\s+self\.(?:active|_states)\.(?:values|items)\(\)", text)
+        if direct_iter:
+            line = text[: direct_iter.start()].count("\n") + 1
+            violations.append(
+                _violation(
+                    relpath,
+                    line,
+                    "L017-dict-iteration-snapshot",
+                    "iterate over a list() snapshot of shared solver/env state",
+                )
+            )
     if relpath == "arena/runner.py":
         env_keys = re.search(r"BASE_ENV_KEYS\s*=\s*\(([^)]*)\)", text, re.S)
         if env_keys and re.search(r"\b(HOME|TMPDIR)\b", env_keys.group(1)):
@@ -147,6 +146,39 @@ def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
                 "allocator must set isolated HOME and TMPDIR per solver",
             )
         )
+    return violations
+
+
+def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    lines = text.splitlines()
+    is_core = relpath.startswith("arena/") or relpath.startswith("scripts/")
+    is_tests = relpath.startswith("tests/")
+    if relpath.startswith("arena/"):
+        for index, line in enumerate(lines, start=1):
+            if "# lint-allow" in line:
+                continue
+            for name, pattern in ENV_LITERAL_PATTERNS:
+                if pattern.search(line):
+                    violations.append(
+                        _violation(relpath, index, f"L001-{name}", "environment-specific literal in core")
+                    )
+            if FLAG_LITERAL_PATTERN.search(line):
+                violations.append(_violation(relpath, index, "L002-flag-literal", "flag-like literal in core code"))
+    if is_core:
+        for index, line in enumerate(lines, start=1):
+            if "# lint-allow" in line:
+                continue
+            if SECRET_LOG_PATTERN.search(line):
+                violations.append(_violation(relpath, index, "L003-secret-log", "possible secret printed or logged"))
+    if is_tests:
+        for index, line in enumerate(lines, start=1):
+            if "# lint-allow" in line:
+                continue
+            for name, pattern in TEST_FORBIDDEN_PATTERNS:
+                if pattern.search(line):
+                    violations.append(_violation(relpath, index, f"L004-{name}", "forbidden pattern in tests"))
+    violations.extend(_lint_regression_rules(relpath, text, lines))
     if len(lines) > FILE_LINE_LIMIT:
         violations.append(
             _violation(relpath, 1, "L005-file-length", f"file has {len(lines)} lines > {FILE_LINE_LIMIT}")

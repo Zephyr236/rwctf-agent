@@ -209,7 +209,7 @@ class SolverAllocator:
         """返回各题当前活跃 solver 数量（先 reap）。"""
         self.reap()
         counts: dict[str, int] = {}
-        for handle in self.active.values():
+        for handle in list(self.active.values()):
             counts[handle.challenge] = counts.get(handle.challenge, 0) + 1
         return counts
 
@@ -224,7 +224,7 @@ class SolverAllocator:
                 "pid": handle.pid,
                 "rss_mb": round(float(self.probe.process_rss_mb(handle.pid)), 1),
             }
-            for handle in self.active.values()
+            for handle in list(self.active.values())
         ]
 
     def _reserve_mb(self, snapshot: Any) -> float:
@@ -246,7 +246,7 @@ class SolverAllocator:
         """
         if self.config.per_solver_mb > 0:
             return float(self.config.per_solver_mb)
-        readings = [float(self.probe.process_rss_mb(handle.pid)) for handle in self.active.values()]
+        readings = [float(self.probe.process_rss_mb(handle.pid)) for handle in list(self.active.values())]
         readings = [value for value in readings if value > 0]
         average = sum(readings) / len(readings) if readings else 0.0
         return max(64.0, average * 1.5)
@@ -279,7 +279,7 @@ class SolverAllocator:
         spawned = 0
         for code in list(self.challenge_order) + sorted(set(self.active_challenge_codes()) - set(self.challenge_order)):
             want = 0 if code in solved else max(0, int(solvers.get(code, 0)))
-            handles = [h for h in self.active.values() if h.challenge == code]
+            handles = [h for h in list(self.active.values()) if h.challenge == code]
             while len(handles) > want:
                 handle = handles.pop()
                 del self.active[handle.worker_id]
@@ -288,7 +288,7 @@ class SolverAllocator:
         blocked = False
         for code in self.challenge_order:
             want = 0 if code in solved else max(0, int(solvers.get(code, 0)))
-            have = sum(1 for h in self.active.values() if h.challenge == code)
+            have = sum(1 for h in list(self.active.values()) if h.challenge == code)
             while have < want:
                 if blocked or not self._memory_allows():
                     if not blocked:
@@ -302,7 +302,7 @@ class SolverAllocator:
 
     def active_challenge_codes(self) -> set[str]:
         """返回当前有活跃 solver 的题目 code 集合。"""
-        return {handle.challenge for handle in self.active.values()}
+        return {handle.challenge for handle in list(self.active.values())}
 
     def stop_all(self) -> None:
         """停止全部 solver：SIGTERM 后等待 close_grace_s，仍未退出则 SIGKILL。"""

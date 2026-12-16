@@ -46,7 +46,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：`docs/observations.md` OBS-ctr2-01；ctr-2 `graph.db` 中 i002→goal 描述自述“尚未解出 flag”；平台查询结果。
 - 修复：已修：SolverTools 完成前调用 `_require_platform_completed`（经 `/status` 代理查询平台 is_completed）；Dispatcher 只使用 solved_provider 返回的平台确认集合（不再回退图状态）；report 以平台确认状态统计（图误完成记为 unverified_completed）。
 - 测试：tests/test_solver_tools.py::test_complete_requires_platform_confirmation、test_reason_complete_requires_platform_confirmation；tests/test_runner_e2e.py（完成前先 submit_flag）；tests/test_dispatcher.py::test_dispatcher_solved_provider_and_gateway_metrics。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L015-complete-platform-check（完成工具必须调用 `_require_platform_completed()`；正反例见 tests/test_scripts.py::test_lint_source_more_regression_rules）。
 - 状态：fixed
 
 ### M-002 solver 绕过 Dispatcher 启动环境
@@ -118,7 +118,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：`docs/observations.md` OBS-ctr2-02/06；ctr-2 `/health`、runlog、容器日志。
 - 修复：部分已修：网关为 Dispatcher（priority 请求）保留 1 个并发位，新增 in_flight/waiting 指标并通过 ModelClient.health 展示给 Dispatcher；上游并发基准/自适应默认值待做。
 - 测试：tests/test_gateway.py::test_gateway_priority_lane_and_health_metrics；tests/test_dispatcher.py::test_render_state_contains_sections（状态含网关指标）。
-- lint 规则：无法静态检测（由行为测试与基准实验覆盖）。
+- lint 规则：L016-model-concurrency-env（模型并发入口必须保留 ARENA_MODEL_MAX_CONCURRENCY 注入；默认值调整仍待基准实验）。
 - 状态：open
 
 ### M-008 日志噪音与 Dispatcher 字典遍历错误
@@ -130,7 +130,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：`docs/observations.md` OBS-ctr2-05/10；`/tmp/ctr2.log`。
 - 修复：已修：graph/gateway/proxy 三个 HTTP handler 捕获 BrokenPipe/ConnectionReset；Dispatcher `_loop` 意外异常事件附带 traceback。
 - 测试：tests/test_scripts.py::test_lint_source_new_regression_rules（L012/L013 正反例）；下一轮运行日志验证 0 BrokenPipe 行、0 dispatcher unexpected error。
-- lint 规则：L012-broken-pipe（arena 中包含 self.wfile.write 的文件必须处理 BrokenPipeError）；L013-dispatcher-traceback（dispatcher unexpected error 分支必须记录 traceback）。
+- lint 规则：L012-broken-pipe（arena 中包含 self.wfile.write 的文件必须处理 BrokenPipeError）；L013-dispatcher-traceback（dispatcher unexpected error 分支必须记录 traceback）；L017-dict-iteration-snapshot（allocator/envcontrol 遍历共享状态字典必须用 list() 快照）。
 - 状态：fixed
 
 ### M-009 solver 共享 HOME/TMPDIR（隔离边界）

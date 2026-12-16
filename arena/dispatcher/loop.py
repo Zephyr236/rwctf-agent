@@ -1,6 +1,6 @@
 """Dispatcher 主循环：观察全 attempt 状态，询问调度 LLM，并把分配落到环境与 solver。
 
-模型失败或输出非法时沿用上一次分配；已解出题（图状态 completed）的分配自动归零。
+模型失败或输出非法时沿用上一次分配；已解出题（平台确认集合）的分配自动归零。
 """
 
 from __future__ import annotations

@@ -420,3 +420,24 @@ def test_lint_source_solver_home_isolation_rule() -> None:
     }
     good_alloc = 'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\n'
     assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_alloc) == []
+
+
+def test_lint_source_more_regression_rules() -> None:
+    bad_tools = "def _tool_complete_project(self):\n    pass\n"
+    assert "L015-complete-platform-check" in {
+        item["rule"] for item in lint_rules.lint_source("arena/solver/tools.py", bad_tools)
+    }
+    good_tools = "self._require_platform_completed()\nself._require_platform_completed()\n"
+    assert lint_rules.lint_source("arena/solver/tools.py", good_tools) == []
+    assert "L016-model-concurrency-env" in {
+        item["rule"] for item in lint_rules.lint_source("arena/config.py", "max_concurrency = 8\n")
+    }
+    assert lint_rules.lint_source("arena/config.py", 'x = "ARENA_MODEL_MAX_CONCURRENCY"\n') == []
+    bad_iter = "for handle in self.active.values():\n    pass\n"
+    assert "L017-dict-iteration-snapshot" in {
+        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_iter)
+    }
+    good_iter = (
+        'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nfor handle in list(self.active.values()):\n    pass\n'
+    )
+    assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_iter) == []

@@ -75,7 +75,7 @@ class OnlineEnvController:
         wanted = wanted[: self.max_online]
         wanted_set = set(wanted)
         with self._lock:
-            for code, rec in self._states.items():
+            for code, rec in list(self._states.items()):
                 rec.desired = code in wanted_set
             for code in wanted:
                 self._ensure(code).desired = True
@@ -90,7 +90,9 @@ class OnlineEnvController:
                 elif rec.status == "close_failed" and now >= rec.retry_after:
                     self._schedule_close_locked(code, "retry close")
             active = sum(
-                1 for rec in self._states.values() if rec.status in ("ready", "starting", "closing", "close_failed")
+                1
+                for rec in list(self._states.values())
+                if rec.status in ("ready", "starting", "closing", "close_failed")
             )
             free_slots = max(0, self.max_online - active)
             for code in wanted:
@@ -179,7 +181,7 @@ class OnlineEnvController:
         now = self.clock()
         with self._lock:
             result: dict[str, dict[str, Any]] = {}
-            for code, rec in self._states.items():
+            for code, rec in list(self._states.items()):
                 elapsed = None
                 remaining = None
                 if rec.status == "ready" and rec.started_at is not None:
@@ -198,7 +200,7 @@ class OnlineEnvController:
     def close_all(self) -> None:
         """退出时关闭所有非 idle 环境（含 close_failed/closing），等待线程后对遗留项同步补关。"""
         with self._lock:
-            for rec in self._states.values():
+            for rec in list(self._states.values()):
                 rec.desired = False
             for code, rec in list(self._states.items()):
                 if rec.status in ("ready", "failed", "expired", "close_failed"):
@@ -209,7 +211,7 @@ class OnlineEnvController:
         with self._lock:
             leftover = [
                 code
-                for code, rec in self._states.items()
+                for code, rec in list(self._states.items())
                 if rec.status in ("ready", "failed", "expired", "close_failed", "closing")
             ]
         for code in leftover:
