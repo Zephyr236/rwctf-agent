@@ -181,6 +181,35 @@
     3 道新在线题；
   - 任务超时仍集中在 900s（7 条全部超时）。
 
+
+### ctr-4 最终结果（2026-12-16 13:19 UTC 到期）
+
+- `status=deadline`，elapsed≈3624s；**平台确认解出 1/10**（渗透测试 01，1200 分，12:29:32 提交正确）。
+- 图 facts 47（新增 27）；intents 51（23 未结论，3 working，28 已结论里 26 条耗时 ≥890s，中位 1031s）。
+- 网关：2305 请求 / 2162 完成 / 122 错误 / **1797 重试** / 71,210,764 tokens；
+  高并发下大量 429 限流（`current limit: 20`、`Rate limit exceeded`）。
+- 事件：solver_start 35、env_start 7、env_stop 8（shutdown 4、not desired 3、expired 1）、submit 1；
+  无 BrokenPipe / 无 dispatcher unexpected error / 无 solver 触发 env_start。
+- 环境切换严重问题（用户强调）：
+  - 12:30:55 关渗透测试01（已解出，合理）→ 12:33 开渗透测试02；
+  - 12:47:45 关漏洞挖掘01（bootstrap 刚完、无 working Intent，被粘性规则允许换出）→ 12:50 开漏洞利用01；
+    其 solver 到 12:57:41 才停，10 分钟无环境空跑；
+  - 12:55:38 关渗透测试02（not desired，仅 bootstrap 完）与综合渗透02（**expired**，30 分钟到期）；
+    12:57:57 启漏洞挖掘02、12:58:11 重启综合渗透02；重启后平台给新地址 `10.201.0.173:80`（旧为
+    `10.201.1.157:80`），图里 facts 仍是旧地址，先前在 Langflow 靶机内建立的 RCE 状态/内网侦察全部作废，
+    solver 需要重新侦察；关闭到重启间约 2.5 分钟无靶机；
+  - 换环境时 solver 未同步撤回/提示；到 expiry 自动重启后没有在图上写新地址 Hint。
+- **OBS-ctr4-07（严重）环境切换破坏正在解题的 solver**：
+  - 原因：30 分钟到期回收 + Dispatcher 只看 working Intent 的粘性（bootstrap/reason 空窗期不保护）+
+    换环境不写 Hint/新地址 + solver 未同步撤回 + LLM 超时会拖延 reconcile；
+  - 影响：综合渗透02 已进入 Langflow RCE、摸清内网拓扑，被到期强关换 IP 后进度归零；漏洞挖掘01/渗透测试02
+    被提前换出且 solver 继续空跑。
+  - 修复方向（本轮结束后实施）：
+    1. 粘连性扩展：reason 租约持有、未认领 Intent、最近有 Fact 更新都算活跃，不再被换出；
+    2. 环境关闭/重启写 Hint（含新 container_addr 与旧地址失效提示）；换环境同步处理该题 solver；
+    3. 环境 reconcile 与 LLM 决策解耦（每轮先用上次 desired 维持环境）；
+    4. 核实平台环境时长上限；若确为 30 分钟，到期前续期/提示，而不是解题中途强关换 IP。
+
 ## 此前 live-1 汇总（已完成修复的部分）
 
 - 环境 API 客户端超时（wait=30 vs 30s）导致 start/close 误判：已把默认超时改为 90s，结果以平台状态核对。
@@ -190,7 +219,7 @@
   cgroup 可用内存扣除可回收缓存；新增 swap/OOM 展示与 OOM 优先级（solver `oom_score_adj=500`，主进程 `-500`）。
 - `spawn_blocked` 重复触发：已把安全阀可新增数量显示给 Dispatcher（本轮观察）。
 
-## 2026-12-16 ctr-4 容器内测评（新模型提供商 opencode.ai/zen/go + deepseek-v4.1-flash，60 分钟，进行中记录）
+## 2026-12-16 ctr-4 容器内测评（新模型提供商 opencode.ai/zen/go + deepseek-v4.1-flash，60 分钟，已结束）
 
 配置：与 ctr-2/3 相同容器资源（5GB+1GB swap、4 核），模型换为 `deepseek-v4.1-flash`，`ARENA_MODEL_MAX_CONCURRENCY=16`，
 注入 `ARENA_MODEL_EXTRA_HEADERS`（User-Agent + x-opencode-session）。运行中（12:47 UTC 时约 30 分钟）。
