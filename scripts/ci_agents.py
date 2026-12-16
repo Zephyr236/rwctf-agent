@@ -20,8 +20,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SKIP_DIRS = {".git", ".venv", "__pycache__", "runs", "dist", "node_modules", ".pytest_cache"}
-MAX_FILE_CHARS = 12000
-MAX_TOTAL_CHARS = 80000
+MAX_FILE_CHARS = 40000
+MAX_TOTAL_CHARS = 200000
 
 DOC_BUSINESS = "docs/business.md"
 DOC_INVARIANTS = "docs/rules-invariants.md"

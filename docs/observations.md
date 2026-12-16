@@ -269,6 +269,15 @@
 - 另外观察到：调度撤销某题所有 solver 后，该题环境仍被粘性锁住是死锁组合；修复后两者一致。
 
 
+
+### OBS-ci-01（CI 基础设施）llm-review 快照截断导致误报
+
+- 2026-12-16：Agent 5 误报 L026 规则缺失，原因是 `scripts/ci_agents.py` 的单文件快照上限 12000 字符
+  （总 80000）小于 `scripts/lint_rules.py`（约 17KB）和 `tests/test_scripts.py`（约 26KB），Agent 5
+  看不到完整的 L020–L027 规则与正反例测试。
+- 修复：MAX_FILE_CHARS 调为 40000，MAX_TOTAL_CHARS 调为 200000。
+
+
 ## 此前 live-1 汇总（已完成修复的部分）
 
 - 环境 API 客户端超时（wait=30 vs 30s）导致 start/close 误判：已把默认超时改为 90s，结果以平台状态核对。
