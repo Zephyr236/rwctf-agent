@@ -154,7 +154,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：`docs/observations.md` OBS-ctr4-07；ctr-4 runlog（12:47、12:55 环境切换事件）与 facts。
 - 修复：已修：粘性扩展为 working/unclaimed Intent、reason 租约、已有探索结论（recent_concluded）都算活跃且优先保留；envcontrol 在到期/关闭/重建时写通用 Hint（不硬编码平台字段，提示重新查询目标地址）；Dispatcher tick 在调模型前先用上次 desired 调和环境；reason 与 Dispatcher 使用 priority 模型客户端；reason 输入改为精简图摘要（business.md 同步更新）。
 - 测试：tests/test_dispatcher.py::test_dispatcher_sticky_envs_protects_working_challenges、test_dispatcher_tick_emits_sticky_event；tests/test_env_allocator.py::test_env_controller_writes_hints_on_expiry_and_restart、test_env_controller_hint_callback_failure_is_ignored。
-- lint 规则：无法静态检测（由行为测试与运行验证覆盖）。
+- lint 规则：L026-sticky-env-protection（Dispatcher 必须包含 `_sticky_envs`；正反例见 tests/test_scripts.py::test_lint_source_ctr5_new_rules）。
 - 状态：fixed
 
 ### M-011 solver 可通过 /proc/1/environ 读取平台 token
@@ -190,7 +190,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：ctr-4 graph intents（bootstrap 阶段只有 1 条 Intent）。
 - 修复：已修：declare_intent/declare_intents 成为 bootstrap/explore 中途可用的普通工具（不设置 final_action），提示词要求发现独立子问题立即声明；reason 仍作为收尾动作。
 - 测试：tests/test_solver_tools.py::test_bootstrap_mid_task_declare_intent_does_not_finish、test_schema_filtering。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L021-mid-task-declare（tools 必须定义 MID_TASK_TOOLS 并允许 bootstrap/explore 中途 declare；正反例同 test_lint_source_ctr5_new_rules）。
 - 状态：fixed
 
 ### M-014 reason 任务超时/被限流且输入过大
@@ -202,7 +202,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：ctr-4 lane 日志 action=None error=timeout；图 Fact 总长约 19KB。
 - 修复：已修：reason 改用精简图摘要（Fact 描述截断 400 字、Intent 截断 160 字、Hint 截断 200 字）；reason 使用 priority 模型客户端占用网关保留槽位。
 - 测试：tests/test_solver_worker.py::test_reason_graph_summary_truncates_long_facts；tests/test_gateway.py priority 测试。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L024-priority-model-client（runner/worker 必须 priority=True）；L025-reason-summary-truncation（worker 必须含 `_reason_graph_summary` 与 400 字截断；正反例同 test_lint_source_ctr5_new_rules）。
 - 状态：fixed
 
 ### M-015 镜像缺少常用 CTF 分析工具
@@ -224,7 +224,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：ctr-5 facts 与 runlog；OBS-ctr5-01。
 - 修复：已修：PlatformProxy 新增 `/target`（返回 container_status/container_addr/is_completed），SubmitProxyClient.target_info + SolverTools `target_info` 工具；提示词要求在线题先调用 target_info；环境重建 Hint 附加当前 container_addr。
 - 测试：tests/test_platform.py::test_platform_proxy_target_info_endpoint；tests/test_solver_tools.py::test_target_info_tool；tests/test_env_allocator.py::test_runner_env_hint_appends_target_address。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L022-target-info-tool（proxy 必须有 /target 与 target_info，solver tools 必须有 target_info 与 `_tool_target_info`；正反例同 test_lint_source_ctr5_new_rules）。
 - 状态：fixed
 
 ### M-017 reason 超时裸结束且工具过多
@@ -236,7 +236,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 证据：ctr-5 runlog/Graph 统计；lane 日志 132 条 model gateway timeout。
 - 修复：已修：reason 工具限制为 read_graph + 最终动作；reason 超时进入 wrap-up（仅 complete_project/declare_intent(s)/noop），无结论时 noop 兜底。
 - 测试：tests/test_solver_tools.py::test_schema_filtering（reason 不含 bash/submit_flag）；tests/test_solver_worker.py::test_reason_timeout_releases_lease（wrap_fallback/noop）。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L020-reason-tool-restriction（reason allowed_tools 必须只返回 read_graph + 最终动作；正反例同 test_lint_source_ctr5_new_rules）。
 - 状态：fixed
 
 ### M-018 自适应并发 429 连续减半过猛
@@ -247,6 +247,6 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 根因：每个 429 立即减半，无时间去抖。
 - 修复：已修：AdaptiveLimiter 增加 decrease_window_s（默认 5s），同窗口内只减半一次。
 - 测试：tests/test_gateway.py::test_adaptive_limiter_aimd_and_priority_slots（窗口内不减、窗口后再减）。
-- lint 规则：无法静态检测（由行为测试覆盖）。
+- lint 规则：L023-adaptive-limiter-debounce（gateway 必须含 `_decrease_window_s` 与窗口判断；正反例同 test_lint_source_ctr5_new_rules）。
 - 状态：fixed
 

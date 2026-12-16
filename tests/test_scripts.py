@@ -389,7 +389,12 @@ def test_lint_source_new_regression_rules() -> None:
     bad_proxy = 'path == "/start"\nclient.start_env("c1")\n'
     rules = {item["rule"] for item in lint_rules.lint_source("arena/platform/proxy.py", bad_proxy)}
     assert "L010-solver-env-start" in rules
-    assert lint_rules.lint_source("arena/platform/proxy.py", 'path == "/status"\n') == []
+    assert (
+        lint_rules.lint_source(
+            "arena/platform/proxy.py", 'path == "/status"\npath == "/target"\ndef target_info(): pass\n'
+        )
+        == []
+    )
     bad_gate = "required = reserve + per_solver * (len(self.active) + 1)\n"
     assert "L011-memory-gate-double-count" in {
         item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_gate)
@@ -407,7 +412,9 @@ def test_lint_source_new_regression_rules() -> None:
     assert "L013-dispatcher-traceback" in {
         item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", bad_loop)
     }
-    good_loop = 'log("dispatcher unexpected error: boom")\nevent("x", {"traceback": tb})\n'
+    good_loop = (
+        'log("dispatcher unexpected error: boom")\nevent("x", {"traceback": tb})\ndef _sticky_envs(self): pass\n'
+    )
     assert lint_rules.lint_source("arena/dispatcher/loop.py", good_loop) == []
 
 
@@ -434,7 +441,12 @@ def test_lint_source_more_regression_rules() -> None:
     assert "L015-complete-platform-check" in {
         item["rule"] for item in lint_rules.lint_source("arena/solver/tools.py", bad_tools)
     }
-    good_tools = "self._require_platform_completed()\nself._require_platform_completed()\n"
+    good_tools = (
+        "self._require_platform_completed()\nself._require_platform_completed()\n"
+        'return ("read_graph",) + FINAL_TOOLS["reason"]\n'
+        'MID_TASK_TOOLS = ("declare_intent", "declare_intents")\n'
+        "def _tool_target_info(self): pass\n"
+    )
     assert lint_rules.lint_source("arena/solver/tools.py", good_tools) == []
     assert "L016-model-concurrency-env" in {
         item["rule"] for item in lint_rules.lint_source("arena/config.py", "max_concurrency = 8\n")
@@ -488,3 +500,43 @@ def test_lint_source_secret_scrub_and_initial_concurrency_rules() -> None:
         '_required_int(env, "ARENA_SOLVER_UID")\n'
     )
     assert lint_rules.lint_source("arena/config.py", good_cfg) == []
+
+
+def test_lint_source_ctr5_new_rules() -> None:
+    tools_good = (
+        'return ("read_graph",) + FINAL_TOOLS["reason"]\n'
+        'MID_TASK_TOOLS = ("declare_intent", "declare_intents")\n'
+        "target_info = 1\ndef _tool_target_info(self): pass\n"
+        "self._require_platform_completed()\nself._require_platform_completed()\n"
+    )
+    assert lint_rules.lint_source("arena/solver/tools.py", tools_good) == []
+    bad_tools = "def allowed_tools(self):\n    return COMMON_TOOLS\n"
+    rules = {item["rule"] for item in lint_rules.lint_source("arena/solver/tools.py", bad_tools)}
+    assert {"L020-reason-tool-restriction", "L021-mid-task-declare", "L022-target-info-tool"} <= rules
+    proxy_good = 'path == "/target"\ndef target_info(self, c): pass\n'
+    assert lint_rules.lint_source("arena/platform/proxy.py", proxy_good) == []
+    assert "L022-target-info-tool" in {
+        item["rule"] for item in lint_rules.lint_source("arena/platform/proxy.py", "x = 1\n")
+    }
+    gate_good = "_decrease_window_s = 5.0\nif now - self._last_decrease >= x: pass\n"
+    assert "L023-adaptive-limiter-debounce" not in {
+        item["rule"] for item in lint_rules.lint_source("arena/gateway.py", gate_good)
+    }
+    assert "L023-adaptive-limiter-debounce" in {
+        item["rule"] for item in lint_rules.lint_source("arena/gateway.py", "self.effective //= 2\n")
+    }
+    assert "L024-priority-model-client" in {
+        item["rule"] for item in lint_rules.lint_source("arena/runner.py", "ModelClient(x)\n")
+    }
+    good_worker = "ModelClient(x, priority=True)\n_reason_graph_summary = 1\nif len(text) > 400: pass\n"
+    rules = {item["rule"] for item in lint_rules.lint_source("arena/solver/worker.py", good_worker)}
+    assert "L024-priority-model-client" not in rules and "L025-reason-summary-truncation" not in rules
+    assert "L025-reason-summary-truncation" in {
+        item["rule"] for item in lint_rules.lint_source("arena/solver/worker.py", "ModelClient(x, priority=True)\n")
+    }
+    assert "L026-sticky-env-protection" in {
+        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", "def tick(self): pass\n")
+    }
+    assert "L026-sticky-env-protection" not in {
+        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", "def _sticky_envs(self): pass\n")
+    }

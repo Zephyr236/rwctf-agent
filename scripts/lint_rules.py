@@ -183,6 +183,90 @@ def _lint_regression_rules(relpath: str, text: str, lines: list[str]) -> list[di
                 "ARENA_SOLVER_UID must be a required injected configuration value",
             )
         )
+
+    return violations
+
+
+def _lint_ctr5_rules(relpath: str, text: str) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    if relpath == "arena/solver/tools.py":
+        if 'return ("read_graph",) + FINAL_TOOLS["reason"]' not in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L020-reason-tool-restriction",
+                    "reason task must only expose read_graph plus final action tools",
+                )
+            )
+        if 'MID_TASK_TOOLS = ("declare_intent", "declare_intents")' not in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L021-mid-task-declare",
+                    "declare_intent(s) must be available mid-task in bootstrap/explore",
+                )
+            )
+        if "target_info" not in text or "_tool_target_info" not in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L022-target-info-tool",
+                    "solver tools must expose target_info for querying current target addresses",
+                )
+            )
+    if relpath == "arena/platform/proxy.py" and ('path == "/target"' not in text or "def target_info" not in text):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L022-target-info-tool",
+                "platform proxy must expose /target and target_info",
+            )
+        )
+    if relpath == "arena/gateway.py" and ("_decrease_window_s" not in text or "now - self._last_decrease" not in text):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L023-adaptive-limiter-debounce",
+                "adaptive concurrency must debounce 429 decreases within a time window",
+            )
+        )
+    if (
+        relpath in ("arena/runner.py", "arena/solver/worker.py")
+        and "ModelClient(" in text
+        and "priority=True" not in text
+    ):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L024-priority-model-client",
+                "dispatcher/reason model client must request a priority gateway slot",
+            )
+        )
+    if relpath == "arena/solver/worker.py" and ("_reason_graph_summary" not in text or "len(text) > 400" not in text):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L025-reason-summary-truncation",
+                "reason prompt must use a truncated compact graph summary",
+            )
+        )
+    if relpath == "arena/dispatcher/loop.py" and ("_sticky_envs" not in text or "_safe_hint" in text):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L026-sticky-env-protection",
+                "dispatcher must protect active environment assignments",
+            )
+        )
+
     return violations
 
 
@@ -216,6 +300,7 @@ def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
                 if pattern.search(line):
                     violations.append(_violation(relpath, index, f"L004-{name}", "forbidden pattern in tests"))
     violations.extend(_lint_regression_rules(relpath, text, lines))
+    violations.extend(_lint_ctr5_rules(relpath, text))
     if len(lines) > FILE_LINE_LIMIT:
         violations.append(
             _violation(relpath, 1, "L005-file-length", f"file has {len(lines)} lines > {FILE_LINE_LIMIT}")
