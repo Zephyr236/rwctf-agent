@@ -37,7 +37,7 @@
 ### OBS-ctr2-03（中）出现 `env_start_by_solver` 事件 ×4
 
 - **现象**：04:30:49、04:31:14、04:31:28 等时间出现 `env_start_by_solver`（solver 通过 submit 代理触发了
-  `/start`）。
+  `/start`）；累计十余次，且 04:48:08 启动了不在 Dispatcher 所选 3 个环境内的 `渗透测试 02`（01a1f429）。
 - **说明**：只应由 Dispatcher 控制环境；solver 的提交代理在遇到 `challenge_not_started` 时会自动补 start。
   需要核查为什么已启动的题提交时仍返回 not_started，以及是否要允许 solver 触发 start，避免绕过环境控制。
 - **修复方向**：排查平台 challenge started 状态与 Dispatcher start 的关系；限制或明确记录自动 start 行为。
@@ -92,6 +92,28 @@
 - **修复方向**：新增一个 solver 只应校验 `available_mb - reserve >= per_solver_mb`（已有占用已经在
   available 里扣除）；`max_new_solvers` 应换算为真实还能新增数并考虑当前 active/预留；补测试
   （active=59、available≈4.17GB 时按实测仍应放行，而不是因重复计数被拦）。
+
+### OBS-ctr2-08（高）在线环境频繁切换：30 分钟到期回收 + Dispatcher 无粘性 + solver 越权启动
+
+- **现象**：用户观察到在线靶机不断变化，而原题尚未解出。
+- **证据（runlog）**：
+  - 启动配置 `ARENA_ENV_DURATION_S=1800`（30 分钟，可配变量）；`漏洞挖掘 01`、`渗透测试 01`、`综合渗透 02`
+    于 04:19:57–04:20:06 启动，至 04:50:37 满 30 分钟：`综合渗透 02` 标 `expired` 被停，04:52:33 重新启动；
+  - 04:44:13 `渗透测试 01` 解出后释放环境给 `漏洞挖掘 02`（合理）；
+  - 04:50:37 Dispatcher 把未解出、仍有 6 个 solver 且有进展的 `漏洞挖掘 01` 换下给 `漏洞利用 02`
+    （reason 称优先“到期/缺环境却大量进行中工作”的题），没有“未解出且有人在干就不换环境”的约束；
+  - 04:48:08 `env_start_by_solver` 启动了当时不在 Dispatcher 3 环境内的 `渗透测试 02`（01a1f429）；
+  - 04:51:47 `漏洞挖掘 01` 写入的 Fact 提到“靶机随后被其他 solver 关闭/抢占导致失联”。
+- **根因**：环境到期按固定 30 分钟回收；Dispatcher LLM 每轮重挑 3/8 个在线环境且无粘性约束；solver 的
+  submit 失败路径会自动调用 `/start`，绕过环境槽位管理。
+- **修复方向**：
+  1. 环境粘性：题目未解出且有 solver 在执行/推进时不允许换环境，只有解出、到期或长期无进展才更换；
+     撤环境时同步撤回该题 solver，避免“无环境仍留多人”；
+  2. 核实平台单题环境真实时长上限；可更长则调大 `ARENA_ENV_DURATION_S`；若确为 30 分钟，到期前续期并在
+     图上写 Hint 提示环境已重建；
+  3. 禁止 solver 触发环境启动（去掉 solver/proxy 的自动 `/start` 路径，环境启停只由 Dispatcher 决定），
+     提交遇 not_started 只向 solver 返回错误；
+  4. 补测试（环境撤换与 solver 同步、粘性校验、无自动 start）。
 
 ## 此前 live-1 汇总（已完成修复的部分）
 
