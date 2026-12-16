@@ -1,4 +1,4 @@
-"""Helpers for attempt access credentials and proxy environment injection."""
+"""attempt access 凭据读取与目标代理环境变量构造（由开发智能体在宿主机注入）。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 
 
 def load_access_file(path: str | Path) -> dict[str, Any]:
+    """读取 participant API 返回的 access JSON（含 socks5 端点/凭据）。"""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -20,6 +21,7 @@ def load_access_file(path: str | Path) -> dict[str, Any]:
 
 
 def proxy_env_from_access(access: Mapping[str, Any]) -> dict[str, str]:
+    """把 access 中的 socks5 凭据转成 socks5h:// 代理 URL 与 HTTP(S)_PROXY 环境变量。"""
     endpoint = str(access.get("socks5Endpoint") or "").strip()
     if not endpoint:
         return {}

@@ -1,4 +1,7 @@
-"""HTTP client for the local Challenge Graph service."""
+"""本地 Challenge Graph HTTP 客户端：封装请求并把状态码映射为 GraphError 子类。
+
+网络请求沿用进程环境代理设置；本地地址由 runner 的 NO_PROXY 保证不被代理接管。
+"""
 
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ from arena.graph.store import (
 
 
 def _raise_for(status: int, message: str) -> None:
+    """按 HTTP 状态码抛出 BadRequest/Forbidden/NotFound/Conflict/GraphError。"""
     mapping = {400: BadRequestError, 403: ForbiddenError, 404: NotFoundError, 409: ConflictError}
     error_cls = mapping.get(status)
     if error_cls is None:
@@ -25,6 +29,8 @@ def _raise_for(status: int, message: str) -> None:
 
 
 class GraphClient:
+    """与本地 GraphServer 通信的客户端，方法语义与 GraphStore 一一对应。"""
+
     def __init__(self, base_url: str, timeout: float = 30.0) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -51,9 +57,11 @@ class GraphClient:
         return json.loads(payload.decode("utf-8"))
 
     def health(self) -> dict[str, Any]:
+        """GET /health 健康检查。"""
         return self._request("GET", "/health")
 
     def settings(self) -> dict[str, Any]:
+        """GET /settings 读取租约超时设置。"""
         return self._request("GET", "/settings")
 
     def create_project(
@@ -65,6 +73,7 @@ class GraphClient:
         *,
         bootstrap_enabled: bool = True,
     ) -> dict[str, Any]:
+        """POST /projects 创建项目（标题、origin、goal、是否启用 bootstrap）。"""
         body: dict[str, Any] = {
             "id": project_id,
             "title": title,
@@ -75,22 +84,27 @@ class GraphClient:
         return self._request("POST", "/projects", body)
 
     def list_projects(self) -> list[dict[str, Any]]:
+        """GET /projects 列出项目摘要。"""
         return self._request("GET", "/projects")
 
     def get_project(self, project_id: str) -> dict[str, Any]:
+        """GET /projects/{id} 获取项目详情。"""
         return self._request("GET", f"/projects/{project_id}")
 
     def export(self, project_id: str, fmt: str = "yaml") -> Any:
+        """GET /export 导出 yaml 文本或 json 字典。"""
         if fmt == "yaml":
             return self._request("GET", f"/projects/{project_id}/export?format=yaml", raw=True)
         return self._request("GET", f"/projects/{project_id}/export?format=json")
 
     def add_hint(self, project_id: str, content: str, creator: str) -> dict[str, Any]:
+        """POST /hints 追加一条 Hint。"""
         return self._request("POST", f"/projects/{project_id}/hints", {"content": content, "creator": creator})
 
     def create_intent(
         self, project_id: str, from_ids: list[str], description: str, creator: str, worker: str | None = None
     ) -> dict[str, Any]:
+        """POST /intents 声明 Intent：from_ids 映射为超边来源，worker 非空时直接认领。"""
         return self._request(
             "POST",
             f"/projects/{project_id}/intents",
@@ -98,12 +112,15 @@ class GraphClient:
         )
 
     def heartbeat_intent(self, project_id: str, intent_id: str, worker: str) -> dict[str, Any]:
+        """POST heartbeat 认领或续租 Intent。"""
         return self._request("POST", f"/projects/{project_id}/intents/{intent_id}/heartbeat", {"worker": worker})
 
     def release_intent(self, project_id: str, intent_id: str, worker: str) -> dict[str, Any]:
+        """POST release 释放 Intent 认领。"""
         return self._request("POST", f"/projects/{project_id}/intents/{intent_id}/release", {"worker": worker})
 
     def conclude_intent(self, project_id: str, intent_id: str, worker: str, description: str) -> dict[str, Any]:
+        """POST conclude 结论 Intent 并追加 Fact。"""
         return self._request(
             "POST",
             f"/projects/{project_id}/intents/{intent_id}/conclude",
@@ -111,15 +128,19 @@ class GraphClient:
         )
 
     def claim_reason(self, project_id: str, worker: str, trigger: str) -> dict[str, Any]:
+        """POST reason/claim 抢占项目级 reason 租约。"""
         return self._request("POST", f"/projects/{project_id}/reason/claim", {"worker": worker, "trigger": trigger})
 
     def heartbeat_reason(self, project_id: str, worker: str) -> dict[str, Any]:
+        """POST reason/heartbeat 续租 reason 租约。"""
         return self._request("POST", f"/projects/{project_id}/reason/heartbeat", {"worker": worker})
 
     def release_reason(self, project_id: str, worker: str) -> dict[str, Any]:
+        """POST reason/release 释放 reason 租约。"""
         return self._request("POST", f"/projects/{project_id}/reason/release", {"worker": worker})
 
     def complete_project(self, project_id: str, from_ids: list[str], description: str, worker: str) -> dict[str, Any]:
+        """POST complete 写入 goal 完成边并把项目置为 completed。"""
         return self._request(
             "POST",
             f"/projects/{project_id}/complete",
@@ -127,4 +148,5 @@ class GraphClient:
         )
 
     def reopen_project(self, project_id: str, description: str, creator: str) -> dict[str, Any]:
+        """POST reopen 重开已完成项目并追加外部反馈 Fact。"""
         return self._request("POST", f"/projects/{project_id}/reopen", {"description": description, "creator": creator})

@@ -1,4 +1,7 @@
-"""Solver process allocation: spawn, stop and resource-aware reconciliation."""
+"""Solver 进程池：按 Dispatcher 目标数量增删，并用内存安全阀放行。
+
+solver 只继承白名单环境变量，独立进程组运行，OOM 优先级高于 runner 主进程。
+"""
 
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ from typing import Any
 from arena.config import DispatcherConfig
 from arena.resources import ResourceProbe, set_oom_score_adj
 
+# 显式白名单：平台 token/模型 key 等敏感变量绝不透传给 solver（INV-8）。
 SAFE_ENV_KEYS = {
     "PATH",
     "HOME",
@@ -52,11 +56,14 @@ SAFE_ENV_KEYS = {
 
 
 def _filter_solver_env(env: Mapping[str, str]) -> dict[str, str]:
+    """只保留 SAFE_ENV_KEYS 中的变量；solver 因此拿不到平台凭据与模型密钥。"""
     return {key: value for key, value in env.items() if key in SAFE_ENV_KEYS}
 
 
 @dataclass
 class SolverHandle:
+    """一个运行中的 solver 进程句柄（pid 用于 RSS 查询与 OOM 优先级设置）。"""
+
     worker_id: str
     challenge: str
     lane: int
@@ -70,6 +77,12 @@ class SolverHandle:
 
 
 class SolverAllocator:
+    """管理 solver 子进程生命周期与内存安全阀。
+
+    内存预留/单 solver 估算默认动态计算（见 _reserve_mb/_per_solver_mb），swap 不参与预算；
+    停止走 SIGTERM 宽限后 SIGKILL，信号发给整个进程组以清理 bash 子任务。
+    """
+
     def __init__(
         self,
         *,
@@ -131,6 +144,7 @@ class SolverAllocator:
         env = dict(self._env)
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = str(self.repo_root) + (os.pathsep + existing if existing else "")
+        # start_new_session 让 solver 与 bash 子任务同属一个进程组，停止时整组清理。
         with open(log_path, "ab") as log_handle:
             proc = self._popen(
                 command,
@@ -144,12 +158,14 @@ class SolverAllocator:
         handle = SolverHandle(
             worker_id=worker_id, challenge=code, lane=lane, proc=proc, workdir=workdir, started_at=self.clock()
         )
+        # 极端内存压力下优先牺牲单个 solver，而不是 runner 主进程（主进程设 -500）。
         set_oom_score_adj(handle.pid, 500)
         self.active[worker_id] = handle
         self._emit("solver_start", {"worker_id": worker_id, "challenge": code, "lane": lane, "pid": handle.pid})
         return handle
 
     def _signal(self, handle: SolverHandle, sig: int) -> None:
+        """向 solver 所在进程组发信号，避免 bash 启动的子进程残留。"""
         try:
             os.killpg(os.getpgid(handle.pid), sig)
         except (ProcessLookupError, PermissionError, OSError):
@@ -162,11 +178,13 @@ class SolverAllocator:
                 pass
 
     def _begin_stop(self, handle: SolverHandle) -> None:
+        """发 SIGTERM 并把 (handle, 宽限截止) 放入停止列表。"""
         self._signal(handle, signal.SIGTERM)
         self._stopping.append((handle, self.clock() + self.config.close_grace_s))
         self._emit("solver_stop", {"worker_id": handle.worker_id, "challenge": handle.challenge})
 
     def reap(self) -> None:
+        """回收退出进程并触发 solver_exit；对超过 close_grace_s 的停止中进程补发 SIGKILL。"""
         for worker_id, handle in list(self.active.items()):
             if handle.proc.poll() is not None:
                 del self.active[worker_id]
@@ -183,6 +201,7 @@ class SolverAllocator:
         self._stopping = remaining
 
     def running_counts(self) -> dict[str, int]:
+        """返回各题当前活跃 solver 数量（先 reap）。"""
         self.reap()
         counts: dict[str, int] = {}
         for handle in self.active.values():
@@ -190,6 +209,7 @@ class SolverAllocator:
         return counts
 
     def stats(self) -> list[dict[str, Any]]:
+        """返回活跃 solver 的 worker/challenge/lane/pid/实测 RSS 摘要（先 reap）。"""
         self.reap()
         return [
             {
@@ -203,6 +223,7 @@ class SolverAllocator:
         ]
 
     def _reserve_mb(self, snapshot: Any) -> float:
+        """动态预留：配置值>0 时覆盖；否则取上限的 8%，并限制在 256–1024MB。"""
         if self.config.memory_reserve_mb > 0:
             return float(self.config.memory_reserve_mb)
         total = float(snapshot.total_mb)
@@ -211,6 +232,7 @@ class SolverAllocator:
         return max(256.0, min(1024.0, total * 0.08))
 
     def _per_solver_mb(self) -> float:
+        """单 solver 估算：配置值>0 时覆盖；否则取活跃 solver 实测平均 RSS×1.5（下限 64MB）。"""
         if self.config.per_solver_mb > 0:
             return float(self.config.per_solver_mb)
         readings = [float(self.probe.process_rss_mb(handle.pid)) for handle in self.active.values()]
@@ -219,6 +241,7 @@ class SolverAllocator:
         return max(64.0, average * 1.5)
 
     def memory_view(self) -> dict[str, float]:
+        """给 Dispatcher 状态与 spawn_blocked 日志展示的内存安全阀参数视图。"""
         snapshot = self.probe.snapshot()
         reserve = self._reserve_mb(snapshot)
         per_solver = self._per_solver_mb()
@@ -232,6 +255,7 @@ class SolverAllocator:
         }
 
     def _memory_allows(self) -> bool:
+        """检查本次追加一个 solver 是否满足内存安全阀条件。"""
         snapshot = self.probe.snapshot()
         reserve = self._reserve_mb(snapshot)
         per_solver = self._per_solver_mb()
@@ -239,6 +263,7 @@ class SolverAllocator:
         return float(snapshot.available_mb) >= required
 
     def reconcile(self, solvers: Mapping[str, int], solved: set[str]) -> dict[str, int]:
+        """对齐目标分配：先停超额，再在内存阀放行下逐个补开；已解出题归零。"""
         self.reap()
         stopped = 0
         spawned = 0
@@ -266,9 +291,11 @@ class SolverAllocator:
         return {"spawned": spawned, "stopped": stopped, "active": len(self.active)}
 
     def active_challenge_codes(self) -> set[str]:
+        """返回当前有活跃 solver 的题目 code 集合。"""
         return {handle.challenge for handle in self.active.values()}
 
     def stop_all(self) -> None:
+        """停止全部 solver：SIGTERM 后等待 close_grace_s，仍未退出则 SIGKILL。"""
         for handle in list(self.active.values()):
             del self.active[handle.worker_id]
             self._begin_stop(handle)

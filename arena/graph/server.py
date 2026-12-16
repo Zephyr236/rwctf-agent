@@ -1,4 +1,4 @@
-"""Local HTTP API for the Challenge Graph store."""
+"""本地 Challenge Graph HTTP 服务（绑定 127.0.0.1 随机端口），提供图读写与 YAML/JSON 导出。"""
 
 from __future__ import annotations
 
@@ -164,6 +164,8 @@ class _GraphHandler(BaseHTTPRequestHandler):
 
 
 class GraphServer:
+    """线程化 HTTP 服务包装 GraphStore；start() 返回 base_url，stop() 关闭监听。"""
+
     def __init__(self, store: GraphStore, host: str = "127.0.0.1", port: int = 0) -> None:
         self.store = store
         self.host = host

@@ -1,4 +1,8 @@
-"""Solver tool implementations: bash, files, platform and graph tools."""
+"""solver 工具集：bash、工作目录内文件、图、Hint 与平台提交。
+
+按任务类型（bootstrap/explore/reason）过滤可用工具；文件工具限制在 workdir 内；
+平台调用只走本地代理，solver 不持有平台 token（INV-8）。
+"""
 
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ COMMON_TOOLS = (
     "hint_add",
     "submit_flag",
 )
+# 只有收尾动作类工具可以结束当前任务；其他工具须在收尾前调用。
 FINAL_TOOLS = {
     "bootstrap": ("conclude_fact", "release_intent"),
     "explore": ("conclude_fact", "release_intent"),
@@ -157,6 +162,8 @@ def tool_schemas(task_kind: str) -> list[dict[str, Any]]:
 
 
 class SolverTools:
+    """单个任务的工具执行器：管理 bash 后台任务、工作目录边界与 final action。"""
+
     def __init__(
         self,
         *,
@@ -192,9 +199,11 @@ class SolverTools:
         self.final_result: dict[str, Any] | None = None
 
     def allowed_tools(self) -> tuple[str, ...]:
+        """返回当前任务类型可用工具：公共工具 + 该任务允许的最终动作工具。"""
         return COMMON_TOOLS + FINAL_TOOLS[self.task_kind]
 
     def dispatch(self, name: str, arguments: Any) -> str:
+        """校验工具属于当前任务类型后分派到 _tool_*，并把异常统一转换为 ToolError。"""
         if name not in self.allowed_tools():
             raise ToolError(f"tool not allowed in {self.task_kind}: {name}")
         if arguments is None:
@@ -217,6 +226,7 @@ class SolverTools:
         return result
 
     def close(self) -> None:
+        """清理仍在运行的后台 bash 子进程（任务结束/超时/退出时调用）。"""
         for job in list(self.jobs.values()):
             self._kill(job.proc)
         self.jobs.clear()
@@ -270,6 +280,7 @@ class SolverTools:
                 proc.wait(timeout=2)
 
     def _tool_bash(self, command: str, timeout_s: float | None = None, background: bool = False) -> str:
+        """运行 bash；超过自动转后台时限则返回 job_id；后台数量达上限时杀掉并返回输出。"""
         if not isinstance(command, str) or not command.strip():
             raise ToolError("command must be a non-empty string")
         if timeout_s is not None and (not isinstance(timeout_s, (int, float)) or timeout_s <= 0):
@@ -317,6 +328,7 @@ class SolverTools:
         return ("exited" if code is not None else "running"), code
 
     def _tool_bash_output(self, job_id: str) -> str:
+        """读取后台 job 自上次读取后的增量输出与当前状态。"""
         job = self._require_job(job_id)
         text = self._read_job_log(job)
         chunk = text[job.offset :]
@@ -325,6 +337,7 @@ class SolverTools:
         return json.dumps({"job_id": job.job_id, "status": status, "exit_code": code, "output": self._tail(chunk)})
 
     def _tool_kill_job(self, job_id: str) -> str:
+        """杀掉后台 job 进程组并返回未读输出。"""
         job = self._require_job(job_id)
         self._kill(job.proc)
         text = self._read_job_log(job)
@@ -336,6 +349,7 @@ class SolverTools:
 
     # -- files ------------------------------------------------------------
     def _resolve(self, path: str, *, must_exist: bool = False) -> Path:
+        """解析路径并限制在 workdir 内；越界抛 ToolError，must_exist 时要求存在。"""
         if not isinstance(path, str) or not path.strip():
             raise ToolError("path must be a non-empty string")
         candidate = Path(path)
@@ -349,6 +363,7 @@ class SolverTools:
         return resolved
 
     def _tool_read_file(self, path: str, max_chars: int = 8000) -> str:
+        """读取 workdir 内文本文件，按 max_chars（最大 50000）截断。"""
         resolved = self._resolve(path, must_exist=True)
         if resolved.is_dir():
             raise ToolError("path is a directory")
@@ -362,6 +377,7 @@ class SolverTools:
         return text
 
     def _tool_write_file(self, path: str, content: str) -> str:
+        """在 workdir 内写文件（自动创建父目录），返回相对路径与字节数。"""
         if not isinstance(content, str):
             raise ToolError("content must be a string")
         resolved = self._resolve(path)
@@ -376,6 +392,7 @@ class SolverTools:
         return json.dumps({"path": rel, "bytes_written": len(content.encode("utf-8"))})
 
     def _tool_edit_file(self, path: str, old: str, new: str) -> str:
+        """在 workdir 内替换首次出现的 old 为 new，返回结果 JSON。"""
         if not isinstance(old, str) or not old:
             raise ToolError("old must be a non-empty string")
         if not isinstance(new, str):
@@ -391,6 +408,7 @@ class SolverTools:
         return json.dumps({"path": str(resolved.relative_to(self.workdir)), "replaced": 1})
 
     def _tool_list_dir(self, path: str = ".") -> str:
+        """列出 workdir 内目录项（最多 200 条）。"""
         resolved = self._resolve(path, must_exist=True)
         if resolved.is_file():
             return json.dumps([{"name": resolved.name, "type": "file", "size": resolved.stat().st_size}])
@@ -405,15 +423,18 @@ class SolverTools:
 
     # -- graph / platform -------------------------------------------------
     def _tool_read_graph(self) -> str:
+        """以 YAML 返回当前题图快照。"""
         return str(self.graph.export(self.challenge, "yaml"))
 
     def _tool_hint_add(self, content: str) -> str:
+        """向当前题图追加一条 Hint。"""
         if not isinstance(content, str) or not content.strip():
             raise ToolError("content must be a non-empty string")
         hint = self.graph.add_hint(self.challenge, content, self.worker_id)
         return json.dumps(hint, ensure_ascii=False)
 
     def _tool_submit_flag(self, flag: str) -> str:
+        """经本地平台代理提交 flag；遇 not_started 会补调一次 start 后重试，返回校验结果 JSON。"""
         if not isinstance(flag, str) or not flag.strip():
             raise ToolError("flag must be a non-empty string")
         if self.platform is None:
@@ -440,6 +461,7 @@ class SolverTools:
         complete_from: list[str] | None = None,
         complete_description: str | None = None,
     ) -> str:
+        """结束 bootstrap/explore：追加 Fact 并结论 Intent；complete_from 中 self/new/this 指新 Fact。"""
         self._require_final("bootstrap,explore")
         if not isinstance(description, str) or not description.strip():
             raise ToolError("description must be a non-empty string")
@@ -467,6 +489,7 @@ class SolverTools:
         return json.dumps(self.final_result, ensure_ascii=False)
 
     def _tool_release_intent(self, reason: str = "") -> str:
+        """放弃当前 Intent：释放认领并记录原因。"""
         self._require_final("bootstrap,explore")
         if self.intent_id is None:  # pragma: no cover
             raise ToolError("no intent is held")
@@ -476,6 +499,7 @@ class SolverTools:
         return json.dumps(self.final_result, ensure_ascii=False)
 
     def _tool_complete_project(self, from_facts: list[str], description: str) -> str:
+        """reason 收尾：基于已有 Fact 写入指向 goal 的完成边并完成项目。"""
         self._require_final("reason")
         if not isinstance(from_facts, list) or not from_facts:
             raise ToolError("from_facts must be a non-empty list")
@@ -487,6 +511,7 @@ class SolverTools:
         return json.dumps(result, ensure_ascii=False)
 
     def _tool_declare_intent(self, from_facts: list[str], description: str) -> str:
+        """reason 收尾：基于已有 Fact 声明一条新的待认领 Intent。"""
         self._require_final("reason")
         if not isinstance(from_facts, list) or not from_facts:
             raise ToolError("from_facts must be a non-empty list")
@@ -500,6 +525,7 @@ class SolverTools:
         return json.dumps(result, ensure_ascii=False)
 
     def _tool_noop(self) -> str:
+        """reason 收尾但不改动图（例如当前无需新 Intent）。"""
         self._require_final("reason")
         self.final_action = "noop"
         self.final_result = {"ok": True}

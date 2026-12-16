@@ -1,4 +1,7 @@
-"""Runtime configuration for one solver process (injected via environment)."""
+"""单个 solver 进程的运行配置（全部由 runner 通过环境变量注入）。
+
+配置里只有本地图/网关/平台代理地址与运行参数，不包含平台 token 或模型密钥。
+"""
 
 from __future__ import annotations
 
@@ -12,6 +15,8 @@ from arena.config import ConfigError, SolverConfig
 
 @dataclass(frozen=True)
 class SolverRuntimeConfig:
+    """solver 的挑战、worker/lane、工作目录、本地服务地址与 attempt 截止时间。"""
+
     challenge: str
     worker_id: str
     lane: int
@@ -34,6 +39,7 @@ class SolverRuntimeConfig:
         lane: int,
         workdir: str | Path,
     ) -> SolverRuntimeConfig:
+        """从环境变量解析运行配置；ARENA_* 必需项缺失或数字非法时抛 ConfigError。"""
         env = os.environ if environ is None else environ
 
         def required(name: str) -> str:

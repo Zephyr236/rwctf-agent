@@ -1,4 +1,4 @@
-"""Normalized platform data models and protocol."""
+"""平台无关的数据模型与 PlatformClient 协议（切换比赛平台只需实现该协议/适配器）。"""
 
 from __future__ import annotations
 
@@ -57,6 +57,8 @@ def _normalize_tags(value: Any) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class ChallengeMeta:
+    """题目元数据：code/标题/描述/点数/是否在线/flag 数/环境地址/附件等。"""
+
     code: str
     title: str
     description: str = ""
@@ -120,6 +122,8 @@ class ChallengeMeta:
 
 @dataclass(frozen=True)
 class FileEntry:
+    """附件条目（相对路径、大小、下载地址）。"""
+
     name: str
     path: str
     size: int
@@ -143,6 +147,8 @@ class FileEntry:
 
 @dataclass(frozen=True)
 class SubmitResult:
+    """提交结果（是否正确、是否已完成、平台原始字段）。"""
+
     correct: bool
     message: str = ""
     is_completed: bool = False
@@ -178,6 +184,8 @@ class SubmitResult:
 
 
 class PlatformClient(Protocol):
+    """平台适配器协议：列题/文件下载/环境启停/提交 flag。"""
+
     def list_challenges(self) -> list[ChallengeMeta]: ...
 
     def list_files(self, code: str) -> list[FileEntry]: ...

@@ -1,4 +1,7 @@
-"""Dispatcher main loop: observe state, ask the LLM, apply the allocation."""
+"""Dispatcher 主循环：观察全 attempt 状态，询问调度 LLM，并把分配落到环境与 solver。
+
+模型失败或输出非法时沿用上一次分配；已解出题（图状态 completed）的分配自动归零。
+"""
 
 from __future__ import annotations
 
@@ -32,6 +35,8 @@ def _utc_now() -> str:
 
 
 class Dispatcher:
+    """唯一调度者：组合资源探测、图状态、环境控制器与 solver 分配器。"""
+
     def __init__(
         self,
         *,
@@ -71,6 +76,7 @@ class Dispatcher:
             self._runlog(name, payload)
 
     def _graph_state(self, code: str) -> tuple[dict[str, Any], bool, str]:
+        """读取单题图摘要（初始态/计数/进行中与最近 Fact）；图错误时返回保守空摘要。"""
         try:
             detail = self.graph.get_project(code)
         except GraphError as exc:
@@ -110,6 +116,7 @@ class Dispatcher:
         )
 
     def build_state(self) -> tuple[str, dict[str, Any], set[str]]:
+        """采集资源/安全阀/环境/各题图摘要/solver 进程，返回（渲染文本, 状态字典, 已解出题集合）。"""
         try:
             resources = self.probe.snapshot().to_dict()
         except Exception as exc:
@@ -153,6 +160,7 @@ class Dispatcher:
         return render_state(state), state, solved
 
     def _write_dispatcher_json(self, payload: dict[str, Any]) -> None:
+        """原子写 dispatcher.json（临时文件 + replace）。"""
         if self.dispatcher_json_path is None:
             return
         path = Path(self.dispatcher_json_path)
@@ -162,6 +170,7 @@ class Dispatcher:
         os.replace(tmp, path)
 
     def tick(self) -> dict[str, Any] | None:
+        """执行一次调度：构建状态→调模型→校验补全→调和环境与 solver→写 dispatcher.json。"""
         state_text, _state, solved = self.build_state()
         codes = [challenge.code for challenge in self.challenges]
         online_codes = [challenge.code for challenge in self.challenges if challenge.online]
@@ -208,6 +217,7 @@ class Dispatcher:
         return payload
 
     def _loop(self) -> None:
+        """后台循环：按 interval_s 调 tick；异常记录 dispatcher_error 后继续。"""
         while not self._stop.is_set():
             try:
                 self.tick()
@@ -220,10 +230,12 @@ class Dispatcher:
             self._stop.wait(self.config.interval_s)
 
     def start(self) -> None:
+        """启动后台线程周期性执行 tick。"""
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
+        """停止后台线程并等待退出。"""
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5)

@@ -1,4 +1,4 @@
-"""Task execution: tool-calling loop, wrap-up and heartbeat."""
+"""任务执行：模型工具调用循环、超时 wrap-up 与后台心跳续租。"""
 
 from __future__ import annotations
 
@@ -16,6 +16,8 @@ from arena.solver.tools import SolverTools, ToolError, tool_schemas
 
 @dataclass
 class TaskOutcome:
+    """任务结果：final action/result、轮数与错误（timeout/stopped/wrap_fallback 等）。"""
+
     action: str | None = None
     result: dict[str, Any] | None = None
     turns: int = 0
@@ -23,6 +25,8 @@ class TaskOutcome:
 
 
 class Heartbeat:
+    """后台定时调用续租函数，任务结束时 stop() 等待线程退出。"""
+
     def __init__(self, fn: Callable[[], Any], interval_s: float) -> None:
         self._fn = fn
         self._interval = max(0.05, float(interval_s))
@@ -70,6 +74,7 @@ def _assistant_entry(message: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_tool_calls(tools: SolverTools, calls: list[Any], messages: list[dict[str, Any]]) -> bool:
+    """执行模型返回的 tool_calls 并把结果写回 messages；遇到 final_action 返回 True。"""
     for call in calls:
         if not isinstance(call, dict):
             continue
@@ -109,6 +114,7 @@ def _wrap_up(
     turns: int,
     log: Callable[[str], None] | None,
 ) -> TaskOutcome:
+    """超时收尾：只允许模型调用 conclude_fact/release_intent；仍无结论则兜底 release_intent。"""
     deadline = clock() + max(1.0, wrap_timeout_s)
     messages.append({"role": "user", "content": prompts.WRAP_PROMPT})
     final_names = {"conclude_fact", "release_intent"}
@@ -158,6 +164,7 @@ def execute_task(
     clock: Callable[[], float] = time.time,
     log: Callable[[str], None] | None = None,
 ) -> TaskOutcome:
+    """在 timeout/max_turns 内运行工具调用循环；连续无工具调用时 nudge（最多 3 次），到期转 wrap-up。"""
     stop_event = stop_event or threading.Event()
     schema = tool_schemas(task_kind)
     deadline = clock() + max(1.0, timeout_s)

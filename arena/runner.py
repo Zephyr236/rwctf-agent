@@ -1,4 +1,5 @@
-"""Run one attempt: start services, dispatcher and solvers, then report."""
+"""一次 attempt 的编排：启动图服务、模型网关、平台代理、Dispatcher 与 solver，
+等待完成/截止并生成 report.json（INV-13 环境参数全部来自 EnvConfig 注入）。"""
 
 from __future__ import annotations
 
@@ -43,6 +44,7 @@ def _safe_relpath(path: str) -> Path:
 
 
 def build_challenge_brief(challenge: ChallengeMeta, files: list[tuple[str, int]]) -> str:
+    """生成 solver 看到的题面简报（基本信息、描述、附件清单与目标地址）。"""
     lines = [
         f"# {challenge.title}",
         f"- code: {challenge.code}",
@@ -63,12 +65,14 @@ def build_challenge_brief(challenge: ChallengeMeta, files: list[tuple[str, int]]
 
 
 def build_goal(challenge: ChallengeMeta) -> str:
+    """生成 goal Fact 文本，包含平台要求的正确 flag 数量。"""
     if challenge.flag_count > 0:
         return f"提交正确 flag 并通过平台校验，使本题完成（需要正确 flag 数: {challenge.flag_count}）"
     return "提交正确 flag 并通过平台校验，使本题完成"
 
 
 def _merge_no_proxy(env: dict[str, str]) -> dict[str, str]:
+    """把本地地址补进 NO_PROXY，避免本地图/网关/代理请求被外部代理接管。"""
     current = env.get("NO_PROXY") or env.get("no_proxy") or ""
     parts = [part.strip() for part in current.split(",") if part.strip()]
     for host in LOCAL_HOSTS.split(","):
@@ -89,10 +93,12 @@ def _solver_env(
     deadline: float,
     source_env: dict[str, str] | None = None,
 ) -> dict[str, str]:
+    """构造 solver 最小环境：基础变量 + ARENA_* 参数 + 目标代理；平台 token 不进入 solver（INV-8）。"""
     inherited = os.environ if source_env is None else source_env
     env = {key: inherited[key] for key in BASE_ENV_KEYS if key in inherited}
     target_proxy = inherited.get("ARENA_TARGET_PROXY", "").strip()
     if target_proxy:
+        # 仅 solver 的在线靶机流量走注入的目标代理；runner 自身访问平台/模型不经此代理。
         for key in PROXY_ENV_KEYS:
             env[key] = target_proxy
     env.update(
@@ -126,6 +132,7 @@ def _stage_challenges(
     challenges: list[ChallengeMeta],
     runlog: Callable[[str, dict[str, Any] | None], None],
 ) -> None:
+    """下载每题附件、写 challenge.md，并创建包含 origin/goal 的图项目。"""
     for challenge in challenges:
         staging_dir = staging / challenge.code
         staging_dir.mkdir(parents=True, exist_ok=True)
@@ -161,6 +168,7 @@ def _wait_for_completion(
     poll_interval_s: float,
     clock: Callable[[], float],
 ) -> str:
+    """轮询所有项目状态直到全部 completed、收到停止信号或到达 deadline。"""
     while True:
         if stop_event.is_set():
             return "stopped"
@@ -182,6 +190,7 @@ def _wait_for_completion(
 
 
 def _snapshot_view(probe: ResourceProbe) -> dict[str, object]:
+    """取结束时的资源快照写入报告；失败返回空字典，不影响收尾。"""
     try:
         return probe.snapshot().to_dict()
     except Exception:
@@ -189,6 +198,7 @@ def _snapshot_view(probe: ResourceProbe) -> dict[str, object]:
 
 
 def _collect_results(graph_client: GraphClient, challenges: list[ChallengeMeta]) -> list[dict[str, Any]]:
+    """汇总每题图状态与 fact/intent 数量用于 report.json。"""
     results: list[dict[str, Any]] = []
     for challenge in challenges:
         try:
@@ -212,6 +222,8 @@ def _collect_results(graph_client: GraphClient, challenges: list[ChallengeMeta])
     return results
 
 
+# 编排一次 attempt：启动本地服务与 Dispatcher/solver，等待完成/截止/停止，收集结果并写报告。
+# finally 中关闭所有本地服务；平台环境由 env_controller.close_all() 负责回收。
 def run_attempt(
     config: EnvConfig,
     *,

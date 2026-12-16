@@ -22,7 +22,8 @@
 - **修复方向**：
   - 完成工具执行前通过 runner 侧平台代理查询该题的平台状态（`is_completed` / `correct_flag_count`），平台未确认时
     拒绝 `complete` 并返回错误给模型；
-  - 调度者/运行结束统计判定“已解出”以平台状态（或平台确认记录）为准，不只信图上 completed；
+  - 调度者/运行结束统计判定“已解出”以平台状态（或平台确认记录）为准，不只信图上 completed
+    （ctr-2 最终 report.json 的 solved=2/10 也继承了图上 completed 含误标题，平台真实确认为 1/10）；
   - 补测试：未通过平台确认时 `complete_project` 被拒绝；平台确认后才允许完成。
 
 ### OBS-ctr2-02（中）Dispatcher 模型请求被 solver 请求挤占，多次超时沿用旧分配
@@ -135,6 +136,23 @@
   2. 允许 explore 过程中追加新 Intent，或让空等 solver 触发新的 reason，缩短 reason 排他租约占用；
   3. Dispatcher 分配 solver 时参考每题 open/working Intent 数与图进展，而不是只看内存；
   4. `complete_project` 以平台确认作为前置条件（OBS-ctr2-01）。
+
+### OBS-ctr2-10（中）Dispatcher 线程偶发字典遍历错误
+
+- **现象**：ctr-2 容器日志末尾出现 `dispatcher unexpected error: dictionary changed size during iteration`。
+- **推测**：Dispatcher 线程遍历共享字典（solver/环境状态或上次分配）时被其他线程修改；需输出 traceback 定位到具体位置。
+- **修复方向**：遍历前复制快照（list/copy）或加锁；`_loop` 捕获异常时记录完整 traceback 便于定位。
+
+### ctr-2 最终结果（2026-12-16 05:18 UTC 结束）
+
+- 状态 `deadline`，elapsed ≈ 3622s（60 分钟窗口）；容器自动退出；attempt `01a27d12-…` 已关闭。
+- 报告 `solved=2/10` 取自图上 completed（渗透测试 01 真实 + 逆向工程 01 误标）；平台真实确认 **1/10**
+  （渗透测试 01，1200 分），平台 `is_completed` 其余均 False。
+- 网关统计：2409 请求 / 2392 完成 / 0 错误 / 24 重试 / 57,661,308 tokens。
+- 结束资源：total 5120MB，available 5009.5MB，swap 0，oom_kills 0，cpu 4，load 0.55。
+- 核心问题汇总：OBS-ctr2-01（误完成）、02（Dispatcher 被模型队列挤超时）、03（solver 触发环境启动）、
+  06（网关并发写死 8 且 Dispatcher 不知情）、07（内存安全阀重复计数卡在 58）、08（环境频繁切换）、
+  09（图并行度低：58 solver 仅 4 条可认领 Intent）、10（偶发字典遍历错误）。
 
 ## 此前 live-1 汇总（已完成修复的部分）
 

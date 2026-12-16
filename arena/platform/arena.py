@@ -1,4 +1,7 @@
-"""Cyber Arena solver API adapter (OpenAI-like HTTP JSON over urllib)."""
+"""Cyber Arena solver API 适配器：urllib 调平台 /openapi/v1，含重试/超时与文件下载。
+
+网络请求沿用进程环境的代理设置，不硬编码 ProxyHandler；平台细节封装在 PlatformClient 接口后面。
+"""
 
 from __future__ import annotations
 
@@ -21,6 +24,8 @@ RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504}
 
 
 class ArenaPlatformClient:
+    """平台 HTTP 客户端：list/start/close/submit/download，对临时错误按退避重试。"""
+
     def __init__(
         self,
         base_url: str,
@@ -101,6 +106,7 @@ class ArenaPlatformClient:
             raise PlatformError("invalid JSON response from platform") from exc
 
     def list_challenges(self) -> list[ChallengeMeta]:
+        """GET /challenges 并转换为 ChallengeMeta 列表。"""
         payload = self._request("GET", "/challenges")
         if isinstance(payload, dict):
             payload = payload.get("items") or payload.get("challenges") or []
@@ -109,6 +115,7 @@ class ArenaPlatformClient:
         return [ChallengeMeta.from_payload(item) for item in payload if isinstance(item, dict)]
 
     def list_files(self, code: str) -> list[FileEntry]:
+        """GET /challenges/files 列出题目附件。"""
         payload = self._request("GET", "/challenges/files", params={"unique_code": code})
         entries = payload.get("entries") if isinstance(payload, dict) else payload
         if not isinstance(entries, list):
@@ -116,6 +123,7 @@ class ArenaPlatformClient:
         return [FileEntry.from_payload(item) for item in entries if isinstance(item, dict)]
 
     def download_file(self, code: str, entry: FileEntry) -> bytes:
+        """下载单个附件并校验返回字节数与 entry.size 一致。"""
         if entry.url:
             url = entry.url
             if not url.startswith(("http://", "https://")):
@@ -135,6 +143,7 @@ class ArenaPlatformClient:
         return data
 
     def start_env(self, code: str) -> dict[str, Any]:
+        """POST /challenges/start 启动/确保环境（平台侧幂等）。"""
         payload = self._request(
             "POST",
             "/challenges/start",
@@ -145,6 +154,7 @@ class ArenaPlatformClient:
         return payload
 
     def close_env(self, code: str) -> dict[str, Any]:
+        """POST /challenges/close 关闭环境。"""
         payload = self._request(
             "POST",
             "/challenges/close",
@@ -155,6 +165,7 @@ class ArenaPlatformClient:
         return payload
 
     def submit_flag(self, code: str, flag: str) -> SubmitResult:
+        """POST /challenges/submit 提交 flag 并转换为 SubmitResult。"""
         payload = self._request(
             "POST",
             "/challenges/submit",

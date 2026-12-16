@@ -12,6 +12,7 @@ def _fmt_seconds(value: float | None) -> str:
 
 
 def render_state(state: dict[str, Any]) -> str:
+    """把 Dispatcher 状态字典渲染为模型可读文本（资源/安全阀/swap/OOM/时间/环境/图/solver）。"""
     lines: list[str] = []
     resources = state.get("resources") or {}
     solvers = state.get("solvers") or {}

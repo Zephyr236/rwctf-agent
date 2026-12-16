@@ -1,4 +1,7 @@
-"""Environment configuration loaded from injected environment variables."""
+"""环境配置：全部通过注入的环境变量读取，不写死环境相关数值（INV-13）。
+
+模型白名单、平台限额、凭据来源、运行模式与资源探测模式都属于环境变量。
+"""
 
 from __future__ import annotations
 
@@ -17,6 +20,8 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class ModelConfig:
+    """模型接入配置；allowed_models 为白名单（INV-1），api_key 不进入 repr 与 public_view。"""
+
     name: str
     base_url: str
     api_key: str = field(repr=False)
@@ -57,6 +62,8 @@ class ModelConfig:
 
 @dataclass(frozen=True)
 class Limits:
+    """平台限制（来自平台元数据/注入配置，INV-7）：在线并发、环境时长、attempt 时长（秒）。"""
+
     max_online_envs: int
     env_duration_s: float
     attempt_duration_s: float
@@ -72,6 +79,8 @@ class Limits:
 
 @dataclass(frozen=True)
 class SolverConfig:
+    """solver 任务超时、心跳、轮数、后台任务数量等运行参数。"""
+
     bootstrap_timeout_s: float = 900.0
     explore_timeout_s: float = 900.0
     reason_timeout_s: float = 180.0
@@ -104,6 +113,8 @@ class SolverConfig:
 
 @dataclass(frozen=True)
 class DispatcherConfig:
+    """Dispatcher 周期与内存安全阀参数；memory/per_solver 默认 0 表示按实测动态计算。"""
+
     interval_s: float = 75.0
     model_timeout_s: float = 180.0
     memory_reserve_mb: float = 0.0
@@ -121,6 +132,8 @@ class DispatcherConfig:
 
 @dataclass(frozen=True)
 class EnvConfig:
+    """一次运行的全部注入配置；public_view 只输出脱敏信息。"""
+
     run_mode: str
     solver_api_base: str
     solver_token: str = field(repr=False)
@@ -220,6 +233,7 @@ def _required_int(environ: Mapping[str, str], name: str) -> int:
 
 
 def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
+    """从环境变量加载并校验配置；缺少必需项或校验失败时抛 ConfigError。"""
     env = os.environ if environ is None else environ
     model_name = _required(env, "ARENA_MODEL_NAME")
     allowed_raw = env.get("ARENA_ALLOWED_MODELS", "").strip()

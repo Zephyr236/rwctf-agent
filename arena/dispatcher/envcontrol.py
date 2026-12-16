@@ -1,4 +1,8 @@
-"""Online environment controller owned by the Dispatcher."""
+"""Dispatcher 独占的在线环境控制器。
+
+维护每题环境状态机（idle→starting→ready→closing→idle，失败进入 failed/close_failed 并冷却重试）
+与平台并发名额核算：closing/close_failed 也占名额，且先调度关闭再启动新环境（INV-7）。
+"""
 
 from __future__ import annotations
 
@@ -13,6 +17,8 @@ from arena.platform.base import PlatformClient
 
 @dataclass
 class EnvRecord:
+    """单题环境状态；started_at 用于到期回收，epoch 记录成功启动次数，retry_after 为冷却截止。"""
+
     status: str = "idle"
     started_at: float | None = None
     retry_after: float = 0.0
@@ -22,6 +28,8 @@ class EnvRecord:
 
 
 class OnlineEnvController:
+    """按期望集合启动/关闭在线环境并执行并发上限、到期与失败重试。"""
+
     def __init__(
         self,
         platform: PlatformClient,
@@ -59,6 +67,7 @@ class OnlineEnvController:
         thread.start()
 
     def reconcile(self, desired: Iterable[str]) -> None:
+        """对齐期望环境集合：去重并截断到 max_online；先关旧/到期/重试项，再按空位启动。"""
         wanted: list[str] = []
         for code in desired:
             if code not in wanted:
@@ -95,6 +104,7 @@ class OnlineEnvController:
                     free_slots -= 1
 
     def _start_locked(self, code: str) -> None:
+        """置为 starting 并同步/异步启动；调用方需持有锁。"""
         rec = self._ensure(code)
         rec.status = "starting"
         rec.last_error = ""
@@ -104,6 +114,7 @@ class OnlineEnvController:
             self._do_start(code)
 
     def _do_start(self, code: str) -> None:
+        """调用平台启动；失败转 failed 并按 retry_s 冷却，启动成功但已不再 desired 时立即关闭。"""
         try:
             self.platform.start_env(code)
         except Exception as exc:
@@ -117,6 +128,7 @@ class OnlineEnvController:
         close_now = False
         with self._lock:
             rec = self._ensure(code)
+            # 等待平台响应期间状态可能已被关闭流程/reconcile 改成 closing 等，放弃本次启动结果。
             if rec.status != "starting":
                 return
             if rec.desired:
@@ -133,6 +145,7 @@ class OnlineEnvController:
             self._do_close(code, "not desired")
 
     def _schedule_close_locked(self, code: str, reason: str) -> None:
+        """置为 closing 并同步/异步关闭；调用方需持有锁。"""
         rec = self._ensure(code)
         rec.status = "closing"
         if self.spawn_threads:
@@ -141,6 +154,7 @@ class OnlineEnvController:
             self._do_close(code, reason)
 
     def _do_close(self, code: str, reason: str) -> None:
+        """调用平台关闭；失败转 close_failed 等重试，成功回 idle 并重置 started_at。"""
         error = ""
         try:
             self.platform.close_env(code)
@@ -155,11 +169,13 @@ class OnlineEnvController:
             else:
                 rec.status = "idle"
                 rec.started_at = None
+                # 关闭成功后也保留冷却，避免同一轮立即重开同一环境。
                 rec.retry_after = self.clock() + self.retry_s
                 rec.last_error = ""
             self._emit("env_stop", {"code": code, "reason": reason, "error": error})
 
     def state_view(self) -> dict[str, dict[str, Any]]:
+        """返回可 JSON 化的状态快照（已运行/剩余秒数、错误、epoch）供 Dispatcher 使用。"""
         now = self.clock()
         with self._lock:
             result: dict[str, dict[str, Any]] = {}
@@ -180,6 +196,7 @@ class OnlineEnvController:
             return result
 
     def close_all(self) -> None:
+        """退出时关闭所有非 idle 环境（含 close_failed/closing），等待线程后对遗留项同步补关。"""
         with self._lock:
             for rec in self._states.values():
                 rec.desired = False

@@ -1,4 +1,4 @@
-"""Render Challenge Graph snapshots as YAML for solver prompts."""
+"""把 Challenge Graph 快照渲染为 YAML（供 solver prompt 与 /export 使用）。"""
 
 from __future__ import annotations
 
@@ -82,6 +82,7 @@ def _emit(value: Any, indent: int, lines: list[str]) -> None:
 
 
 def to_yaml(value: Any) -> str:
+    """把嵌套 dict/list/标量渲染为缩进 YAML 文本。"""
     lines: list[str] = []
     _emit(value, 0, lines)
     return "\n".join(lines) + "\n"

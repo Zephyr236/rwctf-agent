@@ -1,4 +1,7 @@
-"""Solver worker process: deterministic graph task loop."""
+"""solver 进程：确定性的图任务循环（bootstrap → 未认领 Intent → 项目 reason 租约）。
+
+模型与工具的具体多轮交互交给 execute_task；本模块只负责认领/释放/收尾与优雅退出。
+"""
 
 from __future__ import annotations
 
@@ -34,6 +37,8 @@ def _is_bootstrap_intent(intent: dict[str, Any]) -> bool:
 
 
 class SolverWorker:
+    """单个 solver：持有本地图/模型/平台代理客户端，按项目状态循环执行任务。"""
+
     def __init__(
         self,
         cfg: SolverRuntimeConfig,
@@ -78,6 +83,7 @@ class SolverWorker:
             self.graph.release_reason(self.cfg.challenge, self.cfg.worker_id)
 
     def _execute(self, task_kind: str, intent_id: str | None, prompt: str) -> TaskOutcome:
+        """创建工具集与心跳执行任务；reason 租约总会释放，bootstrap/explore 未结论时释放 Intent。"""
         tools = SolverTools(
             workdir=self.cfg.workdir,
             challenge=self.cfg.challenge,
@@ -183,6 +189,7 @@ class SolverWorker:
         self._execute("reason", None, prompt)
 
     def _step(self) -> str:
+        """决定下一步：完成→返回；初始态→bootstrap；有未认领 Intent→认领 explore；否则抢 reason。"""
         detail = self.graph.get_project(self.cfg.challenge)
         project = detail["project"]
         if project["status"] == "completed":
@@ -221,6 +228,7 @@ class SolverWorker:
         return "worked"
 
     def step(self) -> str:
+        """执行一步并吞掉 GraphError（记日志返回 idle），避免单题图错误终止进程。"""
         try:
             return self._step()
         except GraphError as exc:
@@ -228,6 +236,7 @@ class SolverWorker:
             return "idle"
 
     def run(self) -> str:
+        """主循环直到 completed、attempt 截止或收到 stop_event；idle 时按配置退避。"""
         while not self.stop_event.is_set():
             if self.clock() >= self.cfg.attempt_deadline:
                 return "deadline"
@@ -241,6 +250,7 @@ class SolverWorker:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI 入口：解析参数、注册 SIGTERM/SIGINT 优雅停止并运行 SolverWorker。"""
     parser = argparse.ArgumentParser(description="Solver worker process")
     parser.add_argument("--challenge", required=True)
     parser.add_argument("--lane", type=int, default=0)

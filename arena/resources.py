@@ -1,4 +1,7 @@
-"""Resource probes for host and container (cgroup) environments."""
+"""资源探测（host / cgroup）：内存可用量、CPU、swap/OOM 与进程 RSS。
+
+cgroup 模式把可回收的 file/slab 缓存算回可用内存；swap 只展示与应急，不计入 solver 分配预算。
+"""
 
 from __future__ import annotations
 
@@ -12,6 +15,8 @@ from typing import Protocol
 
 @dataclass(frozen=True)
 class ResourceSnapshot:
+    """一次资源快照；swap_* 仅展示，oom_kills 来自 cgroup memory.events。"""
+
     total_mb: float
     available_mb: float
     cpu_count: int
@@ -35,6 +40,8 @@ class ResourceSnapshot:
 
 
 class ResourceProbe(Protocol):
+    """资源探测接口：snapshot() 供调度/安全阀使用，process_rss_mb() 按实测估算 solver 占用。"""
+
     def snapshot(self) -> ResourceSnapshot: ...
 
     def process_rss_mb(self, pid: int) -> float: ...
@@ -100,6 +107,8 @@ def _read_rss_mb(proc_root: Path, pid: int) -> float:
 
 
 class HostProbe:
+    """主机模式：读取 /proc/meminfo、loadavg 与各进程 VmRSS。"""
+
     def __init__(self, proc_root: Path = Path("/proc")) -> None:
         self.proc_root = proc_root
 
@@ -121,6 +130,11 @@ class HostProbe:
 
 
 class CgroupProbe:
+    """容器模式：以 cgroup v2 memory.max 为准计算可用内存，并读取 cpu.max、swap 与 OOM 计数。
+
+    可用内存 = 上限 - (已用 - 可回收缓存)；swap 与 OOM 信息只展示，不参与 solver 分配预算。
+    """
+
     def __init__(self, cgroup_root: Path = Path("/sys/fs/cgroup"), proc_root: Path = Path("/proc")) -> None:
         self.cgroup_root = cgroup_root
         self.proc_root = proc_root
@@ -161,6 +175,7 @@ class CgroupProbe:
                     continue
         if "file" in values:
             return values["file"] + values.get("slab_reclaimable", 0.0)
+        # 旧 cgroup 数据可能只有 inactive_file，退回该口径。
         return values.get("inactive_file", 0.0)
 
     def _swap_mb(self, host_total: float, host_used: float) -> tuple[float, float]:
@@ -230,6 +245,7 @@ class CgroupProbe:
 
 
 def set_oom_score_adj(pid: int, value: int, proc_root: Path = Path("/proc")) -> bool:
+    """尽力设置进程的 oom_score_adj；失败（无权限/进程已退出）返回 False。"""
     try:
         (proc_root / str(pid) / "oom_score_adj").write_text(str(int(value)), encoding="utf-8")
         return True

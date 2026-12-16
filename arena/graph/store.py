@@ -1,4 +1,8 @@
-"""SQLite-backed Challenge Graph store implementing the Fact-Intent protocol."""
+"""SQLite 实现的 Challenge Graph 存储（Fact–Intent 协议）。
+
+Fact 只追加不可改；Intent 可有多来源（超边）、通过 heartbeat 租约认领/续租、原子地 conclude 成新 Fact；
+reason 租约按项目排他；项目完成/重开是显式状态转换。所有公开操作在 RLock 下串行执行。
+"""
 
 from __future__ import annotations
 
@@ -112,6 +116,8 @@ def _text_list(values: Any, name: str) -> list[str]:
 
 
 class GraphStore:
+    """线程安全的 Fact–Intent 图存储；所有读写前先清理超时的 Intent/reason 租约。"""
+
     def __init__(
         self,
         db_path: str | Path,
@@ -145,6 +151,7 @@ class GraphStore:
         return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
     def _expire_locked(self, project_id: str | None = None) -> None:
+        """释放 heartbeat 超过超时的 Intent/reason 租约；调用方需持锁。"""
         now = self._now()
         intent_cutoff = self._iso(now - self.intent_timeout)
         reason_cutoff = self._iso(now - self.reason_timeout)
@@ -263,6 +270,7 @@ class GraphStore:
         *,
         bootstrap_enabled: bool = True,
     ) -> ProjectDetail:
+        """创建项目：写入 origin/goal Fact，并在启用时创建指向 origin 的 bootstrap Intent。"""
         project_id = _text(project_id, "project_id")
         title = _text(title, "title")
         origin = _text(origin, "origin")
@@ -319,11 +327,13 @@ class GraphStore:
         return ProjectDetail(project=self._meta_from_row(row), facts=facts, intents=intents, hints=hints)
 
     def get_project(self, project_id: str) -> ProjectDetail:
+        """返回项目详情（facts、intents、hints、项目元数据）。"""
         with self._lock:
             self._expire_locked(project_id)
             return self._detail_locked(project_id)
 
     def list_projects(self) -> list[dict[str, Any]]:
+        """列出所有项目摘要（状态、计数、reason 租约信息）。"""
         with self._lock:
             self._expire_locked()
             rows = self._conn.execute("SELECT * FROM projects ORDER BY created_at, id").fetchall()
@@ -353,6 +363,7 @@ class GraphStore:
             return result
 
     def add_hint(self, project_id: str, content: str, creator: str) -> Hint:
+        """追加一条 Hint 并返回；Hint 只追加不修改。"""
         content = _text(content, "content")
         creator = _text(creator, "creator")
         with self._lock:
@@ -376,6 +387,7 @@ class GraphStore:
         creator: str,
         worker: str | None = None,
     ) -> Intent:
+        """声明新 Intent：from_ids 非空且只能是已有非 goal Fact；worker 必须为空或等于 creator。"""
         from_ids = _text_list(from_ids, "from")
         description = _text(description, "description")
         creator = _text(creator, "creator")
@@ -410,6 +422,7 @@ class GraphStore:
             return self._intent_from_row(self._intent_row(project_id, intent_id), project_id)
 
     def heartbeat_intent(self, project_id: str, intent_id: str, worker: str) -> Intent:
+        """认领或续租未结论 Intent；被他人占用抛 ConflictError，超时会先被释放。"""
         worker = _text(worker, "worker")
         with self._lock:
             self._expire_locked(project_id)
@@ -427,6 +440,7 @@ class GraphStore:
             return self._intent_from_row(self._intent_row(project_id, intent_id), project_id)
 
     def release_intent(self, project_id: str, intent_id: str, worker: str) -> Intent:
+        """释放 Intent 认领；已结论或他人持有抛 ConflictError，未认领时幂等返回。"""
         worker = _text(worker, "worker")
         with self._lock:
             self._expire_locked(project_id)
@@ -444,6 +458,7 @@ class GraphStore:
             return self._intent_from_row(self._intent_row(project_id, intent_id), project_id)
 
     def conclude_intent(self, project_id: str, intent_id: str, worker: str, description: str) -> tuple[Fact, Intent]:
+        """同一事务内把 Intent 标为已结论并追加新 Fact；被他人持有时抛 ConflictError。"""
         worker = _text(worker, "worker")
         description = _text(description, "description")
         with self._lock:
@@ -473,6 +488,7 @@ class GraphStore:
             return fact, intent
 
     def claim_reason(self, project_id: str, worker: str, trigger: str) -> ProjectMeta:
+        """抢占项目级 reason 租约；被他人占用抛 ConflictError，同 worker 视为续租。"""
         worker = _text(worker, "worker")
         trigger = _text(trigger, "trigger")
         with self._lock:
@@ -496,6 +512,7 @@ class GraphStore:
             return self._meta_from_row(self._project_row(project_id))
 
     def heartbeat_reason(self, project_id: str, worker: str) -> ProjectMeta:
+        """续租 reason 租约；未持有/被他人持有抛 ConflictError。"""
         worker = _text(worker, "worker")
         with self._lock:
             self._expire_locked(project_id)
@@ -512,6 +529,7 @@ class GraphStore:
             return self._meta_from_row(self._project_row(project_id))
 
     def release_reason(self, project_id: str, worker: str) -> ProjectMeta:
+        """释放 reason 租约；无持有者时幂等返回，被他人持有时抛 ConflictError。"""
         worker = _text(worker, "worker")
         with self._lock:
             self._expire_locked(project_id)
@@ -530,6 +548,7 @@ class GraphStore:
             return self._meta_from_row(self._project_row(project_id))
 
     def complete_project(self, project_id: str, from_ids: list[str], description: str, worker: str) -> dict[str, Any]:
+        """写入指向 goal 的完成 Intent（from_ids 为证据 Fact），项目置 completed 并清空 reason 租约。"""
         from_ids = _text_list(from_ids, "from")
         description = _text(description, "description")
         worker = _text(worker, "worker")
@@ -561,6 +580,7 @@ class GraphStore:
             }
 
     def reopen_project(self, project_id: str, description: str, creator: str) -> dict[str, Any]:
+        """重开已完成项目：删除完成边、追加外部反馈 Fact+Intent，并把状态改回 active。"""
         description = _text(description, "description")
         creator = _text(creator, "creator")
         with self._lock:
@@ -618,9 +638,11 @@ class GraphStore:
             }
 
     def settings(self) -> dict[str, float]:
+        """返回租约超时等运行设置。"""
         return {"intent_timeout": self.intent_timeout, "reason_timeout": self.reason_timeout}
 
     def export_dict(self, project_id: str) -> dict[str, Any]:
+        """导出完整项目字典（用于 JSON/YAML 快照）。"""
         detail = self.get_project(project_id)
         facts_by_id = {fact.id: fact.description for fact in detail.facts}
         data: dict[str, Any] = {

@@ -1,4 +1,4 @@
-"""Data models for the Fact-Intent Challenge Graph."""
+"""Fact–Intent Challenge Graph 的数据模型（与 SQLite 存储/HTTP JSON 结构对应）。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from typing import Any
 
 @dataclass(frozen=True)
 class Fact:
+    """只追加、不可修改的事实节点；origin/goal 为特殊 Fact。"""
+
     id: str
     description: str
 
@@ -17,6 +19,8 @@ class Fact:
 
 @dataclass(frozen=True)
 class Intent:
+    """意图/任务边：from_facts 多个来源构成超边，to 为结论 Fact 或 goal；worker 字段表示认领租约。"""
+
     id: str
     from_facts: tuple[str, ...]
     to: str | None
@@ -51,6 +55,8 @@ class Intent:
 
 @dataclass(frozen=True)
 class Hint:
+    """只追加的提示节点（solver 可写，供其他 solver 阅读）。"""
+
     id: str
     content: str
     creator: str
@@ -62,6 +68,8 @@ class Hint:
 
 @dataclass(frozen=True)
 class ProjectReason:
+    """项目级 reason 租约（同一时刻最多一个 worker 持有）。"""
+
     worker: str
     trigger: str
     started_at: str
@@ -78,6 +86,8 @@ class ProjectReason:
 
 @dataclass(frozen=True)
 class ProjectMeta:
+    """项目元数据：标题、状态（active/completed）、时间与 reason 租约信息。"""
+
     id: str
     title: str
     status: str
@@ -98,6 +108,8 @@ class ProjectMeta:
 
 @dataclass(frozen=True)
 class ProjectDetail:
+    """项目详情聚合：project + facts + intents + hints。"""
+
     project: ProjectMeta
     facts: tuple[Fact, ...]
     intents: tuple[Intent, ...]

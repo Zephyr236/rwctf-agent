@@ -1,4 +1,7 @@
-"""Runner-side platform proxy: solvers submit flags without holding platform tokens."""
+"""Runner 侧平台代理：solver 只访问本机代理提交 flag / 请求环境，不接触平台 token（INV-8）。
+
+平台要求先 start 环境后才能提交；submit 收到 not_started 时会补调 start 再重试一次。
+"""
 
 from __future__ import annotations
 
@@ -82,6 +85,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
 
 class PlatformProxyServer:
+    """本地 HTTP 代理：POST /submit 提交 flag、POST /start 启动环境、GET /health 健康检查。"""
+
     def __init__(
         self,
         platform: PlatformClient,
@@ -117,6 +122,7 @@ class PlatformProxyServer:
             self._on_event(name, payload)
 
     def submit(self, challenge: str, flag: str, *, _retry: bool = True) -> dict[str, Any]:
+        """代提交 flag；遇到平台 not_started 时自动启动环境并重试一次，结果写 submit 事件。"""
         try:
             result = self.platform.submit_flag(challenge, flag)
         except PlatformError as exc:
@@ -131,6 +137,7 @@ class PlatformProxyServer:
         return result.to_dict()
 
     def start_env(self, challenge: str) -> dict[str, Any]:
+        """启动环境并记录 env_start_by_solver 事件。"""
         result = self.platform.start_env(challenge)
         self._event("env_start_by_solver", {"code": challenge})
         return result
@@ -144,6 +151,7 @@ class SubmitProxyClient:
         self.timeout_s = timeout_s
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """POST JSON 到本地代理；非 2xx 转 PlatformHTTPError 并保留错误文本。"""
         request = urllib.request.Request(
             self.base_url + path,
             data=json.dumps(payload).encode("utf-8"),

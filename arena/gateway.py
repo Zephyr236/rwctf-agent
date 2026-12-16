@@ -1,4 +1,7 @@
-"""Local OpenAI-compatible Model Gateway with model policy, concurrency and retries."""
+"""本地 OpenAI 兼容 Model Gateway：模型白名单校验、并发限制、重试与用量统计。
+
+模型密钥只保存在 gateway 进程配置中；solver 与 Dispatcher 只连本地网关地址（INV-1/INV-8）。
+"""
 
 from __future__ import annotations
 
@@ -12,10 +15,13 @@ from typing import Any
 
 from arena.config import ModelConfig
 
+# 上游网关的临时错误码（含 Cloudflare 风格的 520–524）。
 RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
 
 
 class ModelError(Exception):
+    """模型调用错误；status=0 表示网络或响应解析失败。"""
+
     def __init__(self, message: str, status: int = 0) -> None:
         super().__init__(message)
         self.message = message
@@ -23,6 +29,8 @@ class ModelError(Exception):
 
 
 class GatewayStats:
+    """线程安全的用量与错误统计（请求/完成/错误/重试/token/按模型）。"""
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._data: dict[str, Any] = {
@@ -64,6 +72,7 @@ class GatewayStats:
                     continue
 
     def snapshot(self) -> dict[str, Any]:
+        """返回统计快照字典（请求/完成/错误/重试/token 与按模型计数）。"""
         with self._lock:
             data = json.loads(json.dumps(self._data))
         return data
@@ -122,6 +131,11 @@ class _GatewayHandler(BaseHTTPRequestHandler):
 
 
 class ModelGateway:
+    """本地模型中转服务：白名单校验、信号量限并发、指数退避重试并记录统计。
+
+    网络请求沿用进程环境中的代理设置，不做硬编码覆盖。
+    """
+
     def __init__(self, config: ModelConfig, *, host: str = "127.0.0.1", port: int = 0, sleep: Any = time.sleep) -> None:
         self.config = config
         self.host = host
@@ -161,6 +175,7 @@ class ModelGateway:
             self._thread = None
 
     def _validate(self, payload: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+        """检查模型在 allowed_models 内且 messages 为列表；失败返回 400 错误体。"""
         model = payload.get("model")
         if not isinstance(model, str) or model not in self.config.allowed_models:
             return None, {"error": {"message": "model is not allowed", "type": "invalid_request_error"}}
@@ -169,6 +184,7 @@ class ModelGateway:
         return model, None
 
     def _post_upstream(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """转发到上游 /chat/completions；HTTP 错误保留状态码，网络/解析错误统一返回 502 错误体。"""
         url = self.config.base_url.rstrip("/") + "/chat/completions"
         request = urllib.request.Request(
             url,
@@ -203,6 +219,7 @@ class ModelGateway:
             return 502, {"error": {"message": f"upstream request failed: {exc}", "type": "upstream_error"}}
 
     def handle_chat(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """校验后在并发信号量内转发；可重试状态按指数退避重试并累计统计。"""
         model, error = self._validate(payload)
         if error is not None:
             self.stats.record_error()
@@ -230,6 +247,8 @@ class ModelGateway:
 
 
 class ModelClient:
+    """网关客户端：只访问本地 gateway，非 2xx/网络错误转为 ModelError。"""
+
     def __init__(self, base_url: str, model: str, *, timeout_s: float = 600.0) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -245,6 +264,7 @@ class ModelClient:
         temperature: float | None = None,
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
+        """调用 /chat/completions；可选 tools/tool_choice/max_tokens/temperature，返回响应 JSON 对象。"""
         payload: dict[str, Any] = {"model": self.model, "messages": messages}
         if tools:
             payload["tools"] = tools
