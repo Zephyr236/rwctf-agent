@@ -1,6 +1,6 @@
 """Dispatcher 独占的在线环境控制器。
 
-维护每题环境状态机（idle→starting→ready→closing→idle，失败进入 failed/close_failed 并冷却重试）
+维护每题环境状态机（idle→starting→ready→closing→idle；到期置 expired 并关闭；失败进入 failed/close_failed 并冷却重试）
 与平台并发名额核算：closing/close_failed 也占名额，且先调度关闭再启动新环境（INV-7）。
 到期/主动关闭时可选地写 Hint 告知新地址或环境已重建，避免 solver 继续使用旧地址。
 """

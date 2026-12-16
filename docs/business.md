@@ -47,9 +47,9 @@
   4. 项目 completed / 收到停止信号 / 到达总截止时间：退出；持有 Intent 时先释放。
 - 任务执行期间每 15–20 秒 heartbeat 续约。
 - 三类任务：
-  - **bootstrap**：输入 origin、goal、hints；解出时 `conclude(fact)` + `complete`；没解出/超时进入收尾阶段
-    `conclude(关键发现 Fact)` 或 `release`。
-  - **explore**：输入整张图快照 + intent_id + description；结束 `conclude(客观结论 Fact)`（失败也要写客观结论，
+  - **bootstrap**：输入 origin、goal、hints；解出时 `conclude_fact(fact)` + `complete_from`；没解出/超时进入收尾阶段
+    `conclude_fact(关键发现 Fact)` 或 `release_intent`。
+  - **explore**：输入整张图快照 + intent_id + description；结束 `conclude_fact(客观结论 Fact)`（失败也要写客观结论，
     如「试了 X 未发现 Y」）；硬失败 `release`。
   - **reason**：输入整张图快照 + fact_ids + open_intents；输出 `complete(from, desc)`（须平台确认已完成）、
     `declare_intents(intents=[...])`（一次提出 2–4 条可并行的独立 Intent）、`declare_intent(from, desc)` 或
@@ -61,7 +61,8 @@
     不假设具体网络形态，不经过本地转发端口或额外中间层。
   - 平台：`submit_flag(flag)`（经 runner 侧平台代理提交并返回平台校验结果）、完成状态查询（完成前由平台确认
     `is_completed`）；题面/附件副本在启动时已在工作目录。solver 子进程不持有平台 token，也不能通过代理启停环境。
-  - 图：`read_graph`、`hint_add`、`conclude`、`release`、`complete`、`declare_intent`、`declare_intents`。
+  - 图：`read_graph`、`hint_add`、`conclude_fact`、`release_intent`、`complete_project`、`declare_intent`、
+  `declare_intents`。
 - 解出判定：只有平台 `submit_flag` 返回正确才算解出；正确 → 写「flag 已通过平台校验」Fact 并 `complete`；
   错误 → 写「flag X 被平台拒绝」Fact 继续探索。多 flag 题以平台确认全部 flag 为准。
 - 任务超时初值：reason 180s、bootstrap 900s、explore 900s、收尾 180s（可配置）。
@@ -84,7 +85,7 @@
   - 声明 Intent：`worker` 为 null（只声明）或等于 `creator`（声明即认领）；`from` 不能含 `goal`。
   - heartbeat：未认领/超时时抢占为 `worker`；已是自己则续约；被别人占用返回 409。
   - release：仅当前 `worker` 可释放；释放后立刻回到未认领。
-  - conclude：原子：新建 Fact、设 `to`/`concluded_at`、保留 `worker`；已结论 Intent 不可再改。
+  - conclude_fact（图协议 conclude）：原子：新建 Fact、设 `to`/`concluded_at`、保留 `worker`；已结论 Intent 不可再改。
     未认领的 Intent 可直接 conclude（`worker` 记为调用方），也允许已被认领且调用方就是当前 worker 的 Intent。
   - complete：创建指向 `goal` 的完成边、`status=completed`、清空 reason 租约。
   - reopen：撤销完成边、追加纠错 Fact + `external_feedback` 边、`status=active`。
