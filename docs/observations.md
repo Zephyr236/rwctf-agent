@@ -278,6 +278,33 @@
 - 修复：MAX_FILE_CHARS 调为 40000，MAX_TOTAL_CHARS 调为 200000。
 
 
+
+## 2026-12-16 ctr-7 容器内测评（attempt `01a280d6-…`，启动约 30 秒即打断）
+
+- 现象：所有附件下载 `platform HTTP 401 {"code":"invalid_token","message":"missing or invalid solver token"}`。
+- 根因：上一轮为防外部 URL 泄露 token 增加了 `same_origin` 校验，而平台附件条目 url 是
+  `http://cyber-arena.chaitin.cn/...` 与 API base `https://...` scheme 不同 → 被判非同源不带 token。
+- 修复：download_file 区分同源 / 同主机不同 scheme（改走 base_url 的 `/challenges/files` API，不降级明文）/
+  外部主机（不带凭据）；补回归测试。已作废本轮并开新 attempt。
+
+## 2026-12-16 ctr-8 容器内测评（attempt `01a28105-…`，因离线题提交被拒手动打断于约 48 分钟）
+
+- 正向结果：
+  - **渗透测试01 解出**（22:48:27 平台确认，solver 启动约 4 分钟，ctr-8 最快记录）；
+  - 解出后环境槽立即换给漏洞挖掘02；环境到期（23:15）后冷却重试成功重启（23:16:45/23:17:02），
+    Hint 带新地址（`current container_addr=10.201.0.97:80`），粘性保护活跃环境；
+  - 多 Intent 并行好（facts 45、intents 52、16 working）；网关 940+ 请求 0 错误、无 429、有效并发 16 满。
+- **OBS-ctr8-01（严重）离线题无法提交 flag**：
+  - 现象：逆向工程01 离线解出 flag `rwctf{l1fe_1s_sh0rt_DO0_not_us3_rust}`（f004），但 `submit_flag`
+    两次返回 HTTP 409 `challenge_not_started`（平台要求 submit 前必须 start，包括离线题）。
+  - 根因：环境控制器只对在线题调用 `start_env`；离线题从未被 start；同时之前为防 solver 越权启动环境
+    移除了 submit 自动补 start。
+  - 修复：runner 在 `_stage_challenges` 统一对离线题（`not challenge.online`）预先调用 `platform_client.start_env`，
+    失败记 `offline_start_error` 事件但不阻断；补测试与 L030 lint 规则。
+- 其他：环境槽切换（漏洞挖掘01 stopped 无响应 → 换给漏洞利用01）合理；漏洞挖掘01 有 3 条 unclaimed 但
+  环境已停止时粘性规则阻止了换出? 实际 23:28 平台显示 stopped 后被换出。
+
+
 ## 此前 live-1 汇总（已完成修复的部分）
 
 - 环境 API 客户端超时（wait=30 vs 30s）导致 start/close 误判：已把默认超时改为 90s，结果以平台状态核对。

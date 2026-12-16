@@ -271,3 +271,25 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 测试：tests/test_platform.py::test_download_file_external_url_does_not_send_platform_token；tests/test_runner_e2e.py hosted profile 断言 completed 且不依赖 access/browser。
 - lint 规则：L028-platform-token-same-origin（arena.py 必须含 same_origin 且 include_auth=same_origin）；L029-unverified-completion（runner 必须含 unverified_completed 与 platform_confirmed；正反例见 tests/test_scripts.py::test_lint_platform_token_and_unverified_completion_rules）。
 - 状态：fixed
+
+### M-021 离线题未 start 导致 submit 返回 409 challenge_not_started（严重）
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-8，OBS-ctr8-01）
+- 症状 / 问题：逆向工程01 离线解出 flag `rwctf{l1fe_1s_sh0rt_DO0_not_us3_rust}`，submit 两次 409 challenge_not_started（平台要求所有题 submit 前先 start）。
+- 根因：只有在线题由 OnlineEnvController 调 start_env；离线题从未 start；solver 自动 start 路径已按安全要求移除。
+- 证据：`docs/observations.md` OBS-ctr8-01；ctr-8 逆向工程01 f004。
+- 修复：已修：runner 在 `_stage_challenges` 对离线题预先调用 `platform_client.start_env`（失败记 `offline_start_error` 不阻断）。
+- 测试：tests/test_runner_e2e.py::test_runner_end_to_end（started 含 c-offline）、test_stage_challenges_starts_offline_and_logs_errors。
+- lint 规则：L030-offline-challenge-start（runner 必须含 `not challenge.online` 与 `platform_client.start_env`；正反例见 tests/test_scripts.py::test_lint_offline_challenge_start_rule）。
+- 状态：fixed
+
+### M-022 附件下载同主机 http/https 被判非同源导致 401（ctr-7）
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-7）
+- 症状 / 问题：附件条目 url 为 `http://cyber-arena.chaitin.cn/...` 而 API base 为 `https://`，`same_origin` 判定失败不发 token → 所有附件 401。
+- 修复：已修：同主机不同 scheme 时改用 base_url 下的 `/challenges/files` API 路径（不降级明文），外部主机不带凭据。
+- 测试：tests/test_platform.py::test_download_file_same_host_scheme_mismatch_uses_api_path；test_download_file_external_url_does_not_send_platform_token。
+- lint 规则：L028-platform-token-same-origin（保留 same_origin 检查）。
+- 状态：fixed

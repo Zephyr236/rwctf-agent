@@ -234,7 +234,7 @@ def test_runner_end_to_end(tmp_path: Path, model_server: ModelServer) -> None:
     assert report["total"] == 2
     assert {item["code"] for item in report["challenges"]} == {"c-online", "c-offline"}
     assert report["last_allocation"]["solvers"] == {"c-online": 1, "c-offline": 1}
-    assert platform.started == ["c-online"]
+    assert sorted(platform.started) == ["c-offline", "c-online"]
     assert platform.closed == ["c-online"]
     run_dir = tmp_path / "runs" / "e2e"
     for name in ("report.json", "dispatcher.json", "runlog.jsonl", "graph.db"):
@@ -387,3 +387,38 @@ def test_scrub_runtime_secrets_removes_credentials(monkeypatch) -> None:
     for key in ("ARENA_SOLVER_TOKEN", "ARENA_MODEL_API_KEY", "BENCHMARK_TOKEN"):
         assert key not in os.environ
     assert os.environ["ARENA_MODEL_NAME"] == "kept"
+
+
+def test_stage_challenges_starts_offline_and_logs_errors(tmp_path: Path, model_server: ModelServer) -> None:
+    from arena.graph.client import GraphClient
+    from arena.graph.server import GraphServer
+    from arena.graph.store import GraphStore
+    from arena.runner import _stage_challenges
+
+    store = GraphStore(":memory:")
+    server = GraphServer(store)
+    client = GraphClient(server.start())
+    events: list[tuple[str, dict]] = []
+    try:
+        platform = FakePlatform()
+        original = platform.start_env
+
+        def flaky_start(code: str) -> dict:
+            if code == "c-offline":
+                raise PlatformError("offline start failed")
+            return original(code)
+
+        platform.start_env = flaky_start  # type: ignore[method-assign]
+        challenges = platform.list_challenges()
+        _stage_challenges(
+            platform,
+            client,
+            tmp_path / "staging",
+            challenges,
+            lambda name, payload: events.append((name, payload)),
+        )
+        assert any(name == "offline_start_error" and payload["code"] == "c-offline" for name, payload in events)
+        assert platform.started == []
+    finally:
+        server.stop()
+        store.close()

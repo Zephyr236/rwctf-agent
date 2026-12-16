@@ -304,6 +304,15 @@ def _lint_ctr5_rules(relpath: str, text: str) -> list[dict[str, Any]]:
                 "report must mark graph-completed without platform confirmation as unverified",
             )
         )
+    if relpath == "arena/runner.py" and ("not challenge.online" not in text or "platform_client.start_env" not in text):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L030-offline-challenge-start",
+                "runner must start offline challenges before staging (platform requires start before submit)",
+            )
+        )
     if relpath == "arena/dispatcher/loop.py" and (
         "_sticky_envs" not in text or "_safe_hint" in text or "has_worker" not in text
     ):

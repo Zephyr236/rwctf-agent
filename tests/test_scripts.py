@@ -426,6 +426,7 @@ def test_lint_source_solver_home_isolation_rule() -> None:
     }
     good_runner = (
         'BASE_ENV_KEYS = ("PATH", "LANG")\nstatus = "unverified_completed"\nx = {"platform_confirmed": True}\n'
+        "if not challenge.online:\n    platform_client.start_env(code)\n"
     )
     assert lint_rules.lint_source("arena/runner.py", good_runner) == []
     bad_alloc = "env = dict(self._env)\n"
@@ -478,6 +479,8 @@ def test_lint_source_secret_scrub_and_initial_concurrency_rules() -> None:
     good_runner = (
         'BASE_ENV_KEYS = ("PATH",)\ndef _scrub_runtime_secrets():\n    pass\nARENA_SOLVER_TOKEN = 1\n'
         'status = "unverified_completed"\nx = {"platform_confirmed": True}\n'
+        "if not challenge.online:\n    platform_client.start_env(code)\n"
+        "if not challenge.online:\n    platform_client.start_env(code)\n"
     )
     rules = {item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)}
     assert "L018-runner-secret-scrub" not in rules
@@ -585,7 +588,20 @@ def test_lint_platform_token_and_unverified_completion_rules() -> None:
     assert "L029-unverified-completion" in {
         item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
     }
-    good_runner = 'status = "unverified_completed"\nx = {"platform_confirmed": True}\n'
+    good_runner = (
+        'status = "unverified_completed"\nx = {"platform_confirmed": True}\n'
+        "if not challenge.online:\n    platform_client.start_env(code)\n"
+    )
     assert "L029-unverified-completion" not in {
         item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)
+    }
+
+
+def test_lint_offline_challenge_start_rule() -> None:
+    bad = 'status = "unverified_completed"\nx = {"platform_confirmed": True}\n'
+    rules = {item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad)}
+    assert "L030-offline-challenge-start" in rules
+    good = bad + "if not challenge.online:\n    platform_client.start_env(code)\n"
+    assert "L030-offline-challenge-start" not in {
+        item["rule"] for item in lint_rules.lint_source("arena/runner.py", good)
     }

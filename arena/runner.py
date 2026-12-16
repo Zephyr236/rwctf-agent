@@ -133,8 +133,16 @@ def _stage_challenges(
     challenges: list[ChallengeMeta],
     runlog: Callable[[str, dict[str, Any] | None], None],
 ) -> None:
-    """下载每题附件、写 challenge.md，并创建包含 origin/goal 的图项目。"""
+    """下载每题附件、写 challenge.md，并创建包含 origin/goal 的图项目。
+
+    平台要求每题（包括无容器的离线题）先 start 才能 submit；离线题不占在线环境槽位，这里统一预先 start。
+    """
     for challenge in challenges:
+        if not challenge.online:
+            try:
+                platform_client.start_env(challenge.code)
+            except PlatformError as exc:
+                runlog("offline_start_error", {"code": challenge.code, "error": str(exc)[:200]})
         staging_dir = staging / challenge.code
         staging_dir.mkdir(parents=True, exist_ok=True)
         downloaded: list[tuple[str, int]] = []
