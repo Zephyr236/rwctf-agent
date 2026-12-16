@@ -32,6 +32,7 @@ class ModelConfig:
     max_retries: int = 3
     retry_backoff_s: float = 1.0
     extra_headers: tuple[tuple[str, str], ...] = ()
+    initial_concurrency: int = 0
 
     def validate(self) -> None:
         if not self.name.strip():
@@ -50,6 +51,8 @@ class ModelConfig:
             raise ConfigError("model max concurrency must be at least 1")
         if self.max_retries < 0:
             raise ConfigError("model max retries must not be negative")
+        if self.initial_concurrency < 0 or self.initial_concurrency > self.max_concurrency:
+            raise ConfigError("model initial concurrency must be between 0 and max concurrency")
 
     def public_view(self) -> dict[str, object]:
         return {
@@ -59,6 +62,7 @@ class ModelConfig:
             "timeout_s": self.timeout_s,
             "max_concurrency": self.max_concurrency,
             "max_retries": self.max_retries,
+            "initial_concurrency": self.initial_concurrency,
         }
 
 
@@ -123,6 +127,8 @@ class DispatcherConfig:
     per_solver_mb: float = 0.0
     env_retry_s: float = 10.0
     close_grace_s: float = 15.0
+    solver_uid: int | None = None
+    solver_gid: int | None = None
 
     def validate(self) -> None:
         for name in ("interval_s", "model_timeout_s", "env_retry_s", "close_grace_s"):
@@ -130,6 +136,10 @@ class DispatcherConfig:
                 raise ConfigError(f"{name} must be positive")
         if self.memory_reserve_mb < 0 or self.per_solver_mb < 0:
             raise ConfigError("memory reserve and per solver mb must not be negative (0 means auto)")
+        if self.solver_uid is not None and self.solver_uid <= 0:
+            raise ConfigError("solver_uid must be positive when set")
+        if self.solver_gid is not None and self.solver_gid <= 0:
+            raise ConfigError("solver_gid must be positive when set")
 
 
 @dataclass(frozen=True)
@@ -218,6 +228,16 @@ def _int(environ: Mapping[str, str], name: str, default: int) -> int:
         raise ConfigError(f"{name} must be an integer") from exc
 
 
+def _optional_int(environ: Mapping[str, str], name: str) -> int | None:
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be an integer") from exc
+
+
 def _extra_headers(environ: Mapping[str, str], name: str) -> tuple[tuple[str, str], ...]:
     raw = environ.get(name, "").strip()
     if not raw:
@@ -270,6 +290,7 @@ def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
         max_retries=_int(env, "ARENA_MODEL_MAX_RETRIES", 3),
         retry_backoff_s=_float(env, "ARENA_MODEL_RETRY_BACKOFF_S", 1.0),
         extra_headers=_extra_headers(env, "ARENA_MODEL_EXTRA_HEADERS"),
+        initial_concurrency=_int(env, "ARENA_MODEL_INITIAL_CONCURRENCY", 0),
     )
     limits = Limits(
         max_online_envs=_required_int(env, "ARENA_MAX_ONLINE_ENVS"),
@@ -295,6 +316,8 @@ def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
         per_solver_mb=_float(env, "ARENA_PER_SOLVER_MB", 0.0),
         env_retry_s=_float(env, "ARENA_ENV_RETRY_S", 10.0),
         close_grace_s=_float(env, "ARENA_CLOSE_GRACE_S", 15.0),
+        solver_uid=_optional_int(env, "ARENA_SOLVER_UID"),
+        solver_gid=_optional_int(env, "ARENA_SOLVER_GID"),
     )
     config = EnvConfig(
         run_mode=env.get("ARENA_RUN_MODE", "local-interactive").strip(),

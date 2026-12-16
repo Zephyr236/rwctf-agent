@@ -210,6 +210,17 @@
     3. 环境 reconcile 与 LLM 决策解耦（每轮先用上次 desired 维持环境）；
     4. 核实平台环境时长上限；若确为 30 分钟，到期前续期/提示，而不是解题中途强关换 IP。
 
+
+### 2026-12-16 ctr-4 后调整实施记录（对应 OBS-ctr4-01…07）
+
+- OBS-ctr4-01 已修：runner 启动后清除自身敏感 env；容器创建 uid 1000 用户并以非 root 运行 solver（ARENA_SOLVER_UID/GID 可注入）。
+- OBS-ctr4-02 已修：reason 改用精简图摘要 + priority 模型客户端保留槽位。
+- OBS-ctr4-03 已修：网关自适应并发（AIMD），/health 暴露 effective_concurrency/rate_limits，状态展示给 Dispatcher；不在代码里写死外部并发上限。
+- OBS-ctr4-04 已修：declare_intent/declare_intents 变为 bootstrap/explore 中途普通工具；提示词要求发现独立子问题立即声明，不必等 bootstrap 结束。
+- OBS-ctr4-05 已修：Dockerfile 预装 z3/sympy/numpy/scipy/PIL/pycryptodome/scapy/bs4/lxml/clang/php-cli/mysql-client/jq/sqlite3/fcrackzip/hashcat/john，并创建 solver 用户。
+- OBS-ctr4-06/07 已修：粘性扩展到 unclaimed Intent、reason 租约、已有探索结论；env 到期/关闭/重建写 Hint；tick 先调和上次 desired 环境（与 LLM 决策解耦）；切换时优先保留活跃环境。
+- 状态：本地门禁通过（ruff、自定义 lint、密钥扫描、覆盖率 96.0%、变异 88.4%）；镜像待重建验证；最终验证需下一轮测评。
+
 ## 此前 live-1 汇总（已完成修复的部分）
 
 - 环境 API 客户端超时（wait=30 vs 30s）导致 start/close 误判：已把默认超时改为 90s，结果以平台状态核对。

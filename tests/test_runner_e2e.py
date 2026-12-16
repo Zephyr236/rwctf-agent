@@ -372,3 +372,17 @@ def test_platform_completed_helper_fallbacks() -> None:
     assert _platform_completed(ListOnly(), challenges) == {"c1"}
     assert _platform_completed(Broken(), challenges) is None
     assert _platform_completed(object(), challenges) is None
+
+
+def test_scrub_runtime_secrets_removes_credentials(monkeypatch) -> None:
+    from arena.runner import _scrub_runtime_secrets
+
+    for key in ("ARENA_SOLVER_TOKEN", "ARENA_MODEL_API_KEY", "BENCHMARK_TOKEN"):
+        monkeypatch.setenv(key, "secret")
+    monkeypatch.setenv("ARENA_MODEL_NAME", "kept")
+    _scrub_runtime_secrets()
+    import os
+
+    for key in ("ARENA_SOLVER_TOKEN", "ARENA_MODEL_API_KEY", "BENCHMARK_TOKEN"):
+        assert key not in os.environ
+    assert os.environ["ARENA_MODEL_NAME"] == "kept"

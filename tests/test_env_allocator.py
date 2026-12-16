@@ -271,6 +271,8 @@ def make_allocator(
         per_solver_mb=overrides.get("per_solver_mb", 50.0),
         env_retry_s=1.0,
         close_grace_s=overrides.get("close_grace_s", 0.2),
+        solver_uid=overrides.get("solver_uid"),
+        solver_gid=overrides.get("solver_gid"),
     )
     clock_obj = clock() if isinstance(clock, type) else clock
     allocator = SolverAllocator(
@@ -416,3 +418,60 @@ def test_allocator_stop_all(tmp_path: Path) -> None:
     allocator.stop_all()
     assert allocator.active == {}
     assert all(proc.terminated for proc in popen.procs)
+
+
+def test_env_controller_writes_hints_on_expiry_and_restart() -> None:
+    platform = FakeEnvPlatform()
+    clock = FakeClock()
+    hints: list[tuple[str, str, str]] = []
+    controller = OnlineEnvController(
+        platform,
+        max_online=1,
+        env_duration_s=30.0,
+        retry_s=5.0,
+        clock=clock,
+        on_hint=lambda code, content, creator: hints.append((code, content, creator)),
+        spawn_threads=False,
+    )
+    controller.reconcile(["a"])
+    assert hints == []
+    clock.advance(31.0)
+    controller.reconcile(["a"])
+    assert any("即将关闭并重建" in content for _, content, _ in hints)
+    clock.advance(6.0)
+    controller.reconcile(["a"])
+    assert any("已重新创建" in content for _, content, _ in hints)
+    controller.reconcile(["b"])
+    assert any("已由调度器关闭" in content for _, content, _ in hints)
+
+
+def test_env_controller_hint_callback_failure_is_ignored() -> None:
+    platform = FakeEnvPlatform()
+    clock = FakeClock()
+
+    def broken_hint(_code: str, _content: str, _creator: str) -> None:
+        raise RuntimeError("hint store down")
+
+    controller = OnlineEnvController(
+        platform,
+        max_online=1,
+        env_duration_s=30.0,
+        retry_s=5.0,
+        clock=clock,
+        on_hint=broken_hint,
+        spawn_threads=False,
+    )
+    controller.reconcile(["a"])
+    clock.advance(31.0)
+    controller.reconcile(["a"])
+    assert controller.state_view()["a"]["status"] == "idle"
+
+
+def test_allocator_drops_privileges_when_configured(tmp_path: Path) -> None:
+    allocator, _events, popen = make_allocator(tmp_path, solver_uid=1000, solver_gid=1000)
+    allocator.reconcile({"a": 1}, set())
+    kwargs = popen.calls[0]["kwargs"]
+    assert kwargs["user"] == 1000 and kwargs["group"] == 1000
+    plain, _plain_events, plain_popen = make_allocator(tmp_path / "plain")
+    plain.reconcile({"a": 1}, set())
+    assert "user" not in plain_popen.calls[0]["kwargs"]

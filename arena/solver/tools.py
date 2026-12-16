@@ -39,6 +39,8 @@ FINAL_TOOLS = {
     "explore": ("conclude_fact", "release_intent"),
     "reason": ("complete_project", "declare_intent", "declare_intents", "noop"),
 }
+# bootstrap/explore 可在任务中途调用，用于把独立子问题丢给其他 solver（不会结束任务）。
+MID_TASK_TOOLS = ("declare_intent", "declare_intents")
 
 
 class ToolError(Exception):
@@ -116,6 +118,35 @@ def tool_schemas(task_kind: str) -> list[dict[str, Any]]:
             ["flag"],
         ),
     ]
+    declare_tools = [
+        _fn(
+            "declare_intent",
+            "Declare a new exploration Intent from existing Fact ids so another solver can pick it up.",
+            {
+                "from_facts": {"type": "array", "items": {"type": "string"}},
+                "description": {"type": "string"},
+            },
+            ["from_facts", "description"],
+        ),
+        _fn(
+            "declare_intents",
+            "Declare multiple independent exploration Intents in one call so several solvers can work in parallel.",
+            {
+                "intents": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "from_facts": {"type": "array", "items": {"type": "string"}},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["from_facts", "description"],
+                    },
+                }
+            },
+            ["intents"],
+        ),
+    ]
     if task_kind in ("bootstrap", "explore"):
         finals = [
             _fn(
@@ -136,46 +167,20 @@ def tool_schemas(task_kind: str) -> list[dict[str, Any]]:
                 {"reason": {"type": "string"}},
             ),
         ]
-    else:
-        finals = [
-            _fn(
-                "complete_project",
-                "Mark the challenge goal as satisfied by the given Fact ids.",
-                {
-                    "from_facts": {"type": "array", "items": {"type": "string"}},
-                    "description": {"type": "string"},
-                },
-                ["from_facts", "description"],
-            ),
-            _fn(
-                "declare_intent",
-                "Declare a new exploration Intent from existing Fact ids.",
-                {
-                    "from_facts": {"type": "array", "items": {"type": "string"}},
-                    "description": {"type": "string"},
-                },
-                ["from_facts", "description"],
-            ),
-            _fn(
-                "declare_intents",
-                "Declare multiple independent exploration Intents in one call so several solvers can work in parallel.",
-                {
-                    "intents": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "from_facts": {"type": "array", "items": {"type": "string"}},
-                                "description": {"type": "string"},
-                            },
-                            "required": ["from_facts", "description"],
-                        },
-                    }
-                },
-                ["intents"],
-            ),
-            _fn("noop", "End the reason task without changing the graph."),
-        ]
+        return common + declare_tools + finals
+    finals = [
+        _fn(
+            "complete_project",
+            "Mark the challenge goal as satisfied by the given Fact ids.",
+            {
+                "from_facts": {"type": "array", "items": {"type": "string"}},
+                "description": {"type": "string"},
+            },
+            ["from_facts", "description"],
+        ),
+        *declare_tools,
+        _fn("noop", "End the reason task without changing the graph."),
+    ]
     return common + finals
 
 
@@ -217,8 +222,9 @@ class SolverTools:
         self.final_result: dict[str, Any] | None = None
 
     def allowed_tools(self) -> tuple[str, ...]:
-        """返回当前任务类型可用工具：公共工具 + 该任务允许的最终动作工具。"""
-        return COMMON_TOOLS + FINAL_TOOLS[self.task_kind]
+        """返回当前任务类型可用工具：公共工具 + 中途可用的 Intent 声明工具（bootstrap/explore）+ 最终动作工具。"""
+        extra = MID_TASK_TOOLS if self.task_kind in ("bootstrap", "explore") else ()
+        return COMMON_TOOLS + extra + FINAL_TOOLS[self.task_kind]
 
     def dispatch(self, name: str, arguments: Any) -> str:
         """校验工具属于当前任务类型后分派到 _tool_*，并把异常统一转换为 ToolError。"""
@@ -536,9 +542,20 @@ class SolverTools:
         self.final_result = result
         return json.dumps(result, ensure_ascii=False)
 
+    def _declare_gate(self) -> bool:
+        """判断声明 Intent 是否结束当前任务（reason 中为收尾动作，bootstrap/explore 中为中途工具）。"""
+        if self.task_kind == "reason":
+            self._require_final("reason")
+            return True
+        if self.task_kind in ("bootstrap", "explore"):
+            if self.final_action is not None:
+                raise ToolError("task already finished")
+            return False
+        raise ToolError(f"tool not allowed in {self.task_kind}")
+
     def _tool_declare_intent(self, from_facts: list[str], description: str) -> str:
-        """reason 收尾：基于已有 Fact 声明一条新的待认领 Intent。"""
-        self._require_final("reason")
+        """基于已有 Fact 声明一条新的待认领 Intent；在 reason 中作为收尾动作，在 bootstrap/explore 中为中途工具。"""
+        is_final = self._declare_gate()
         if not isinstance(from_facts, list) or not from_facts:
             raise ToolError("from_facts must be a non-empty list")
         if not isinstance(description, str) or not description.strip():
@@ -546,13 +563,14 @@ class SolverTools:
         result = self.graph.create_intent(
             self.challenge, from_facts, description.strip(), creator=self.worker_id, worker=None
         )
-        self.final_action = "declare"
-        self.final_result = result
+        if is_final:
+            self.final_action = "declare"
+            self.final_result = result
         return json.dumps(result, ensure_ascii=False)
 
     def _tool_declare_intents(self, intents: list[dict[str, Any]]) -> str:
-        """reason 收尾：一次声明多条彼此独立的 Intent，让多个 solver 可并行认领。"""
-        self._require_final("reason")
+        """一次声明多条彼此独立的 Intent；在 reason 中作为收尾动作，在 bootstrap/explore 中为中途工具。"""
+        is_final = self._declare_gate()
         if not isinstance(intents, list) or not intents or len(intents) > 4:
             raise ToolError("intents must be a list of 1-4 objects")
         parsed: list[tuple[list[str], str]] = []
@@ -570,9 +588,11 @@ class SolverTools:
             self.graph.create_intent(self.challenge, from_facts, description, creator=self.worker_id, worker=None)
             for from_facts, description in parsed
         ]
-        self.final_action = "declare"
-        self.final_result = {"intents": created}
-        return json.dumps(self.final_result, ensure_ascii=False)
+        result = {"intents": created}
+        if is_final:
+            self.final_action = "declare"
+            self.final_result = result
+        return json.dumps(result, ensure_ascii=False)
 
     def _tool_noop(self) -> str:
         """reason 收尾但不改动图（例如当前无需新 Intent）。"""

@@ -175,7 +175,11 @@ def test_worker_graph_export_errors_release(tmp_path: Path, graph: GraphClient) 
 
     cfg = make_cfg(tmp_path, client)
     worker = SolverWorker(
-        cfg, graph=ExportFailGraph(), model_client=ScriptedModel([]), platform=FakePlatform(), log=lambda _m: None
+        cfg,
+        graph=ExportFailGraph(),
+        model_client=ScriptedModel([tc("noop", {})]),
+        platform=FakePlatform(),
+        log=lambda _m: None,
     )
     detail = client.get_project("ch1")
     client.heartbeat_intent("ch1", "i001", "w1")
@@ -187,6 +191,7 @@ def test_worker_graph_export_errors_release(tmp_path: Path, graph: GraphClient) 
     assert released["worker"] is None
     client.claim_reason("ch1", "w1", "trigger")
     worker._run_reason(detail)
+    # reason 使用精简图摘要，不再依赖 export；模型无输出时会兜底 release_reason。
     assert client.get_project("ch1")["project"]["reason"] is None
 
 

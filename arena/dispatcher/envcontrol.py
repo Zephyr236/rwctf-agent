@@ -2,6 +2,7 @@
 
 维护每题环境状态机（idle→starting→ready→closing→idle，失败进入 failed/close_failed 并冷却重试）
 与平台并发名额核算：closing/close_failed 也占名额，且先调度关闭再启动新环境（INV-7）。
+到期/主动关闭时可选地写 Hint 告知新地址或环境已重建，避免 solver 继续使用旧地址。
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ class OnlineEnvController:
         clock: Callable[[], float] = time.time,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         spawn_threads: bool = True,
+        on_hint: Callable[[str, str, str], None] | None = None,
     ) -> None:
         self.platform = platform
         self.max_online = max(0, int(max_online))
@@ -47,10 +49,20 @@ class OnlineEnvController:
         self.retry_s = float(retry_s)
         self.clock = clock
         self._on_event = on_event
+        self._on_hint = on_hint
         self.spawn_threads = spawn_threads
         self._lock = threading.RLock()
         self._states: dict[str, EnvRecord] = {}
         self._threads: list[threading.Thread] = []
+
+    def _safe_hint(self, code: str, content: str) -> None:
+        """写环境切换 Hint；失败不影响环境状态机。"""
+        if self._on_hint is None:
+            return
+        try:
+            self._on_hint(code, content, "dispatcher.envcontrol")
+        except Exception:
+            return
 
     def _emit(self, name: str, payload: dict[str, Any]) -> None:
         if self._on_event is not None:
@@ -83,9 +95,15 @@ class OnlineEnvController:
             for code, rec in list(self._states.items()):
                 if rec.status == "ready":
                     if code not in wanted_set:
+                        if self._on_hint is not None:
+                            self._safe_hint(code, "本环境已由调度器关闭（环境槽位轮换）。")
                         self._schedule_close_locked(code, "not desired")
                     elif rec.started_at is not None and now - rec.started_at >= self.env_duration_s:
                         rec.status = "expired"
+                        if self._on_hint is not None:
+                            self._safe_hint(
+                                code, "环境达到运行时长上限即将关闭并重建，请重新查询平台获取新的 container_addr。"
+                            )
                         self._schedule_close_locked(code, "expired")
                 elif rec.status == "close_failed" and now >= rec.retry_after:
                     self._schedule_close_locked(code, "retry close")
@@ -140,6 +158,11 @@ class OnlineEnvController:
                 rec.retry_after = 0.0
                 rec.last_error = ""
                 self._emit("env_start", {"code": code, "epoch": rec.epoch})
+                if rec.epoch > 1 and self._on_hint is not None:
+                    self._safe_hint(
+                        code,
+                        "环境已重新创建（旧地址可能已失效），请重新查询平台 list_challenges 获取新的 container_addr。",
+                    )
             else:
                 rec.status = "closing"
                 close_now = True

@@ -330,3 +330,39 @@ def test_gateway_sends_extra_headers(upstream: FakeUpstream) -> None:
         assert headers["User-Agent"] == "rwctf-agent/1.0"
     finally:
         gateway.stop()
+
+
+def test_adaptive_limiter_aimd_and_priority_slots(upstream: FakeUpstream) -> None:
+    from arena.gateway import AdaptiveLimiter
+
+    limiter = AdaptiveLimiter(4, initial=2)
+    assert limiter.effective == 2
+    # effective=2 时普通请求只能占用 1 个槽位（为 priority 预留 1 个）。
+    limiter.acquire(False)
+    assert limiter._active == 1
+    limiter.acquire(True)
+    assert limiter._active == 2
+    limiter.release(True)
+    limiter.release(False)
+    for _ in range(2):
+        limiter.record_success()
+    assert limiter.effective == 3
+    assert limiter.record_rate_limit() == 1
+    assert limiter.record_rate_limit() == 1
+
+
+def test_gateway_shrinks_effective_concurrency_on_429(upstream: FakeUpstream) -> None:
+    upstream.responses = [(429, b'{"error":"rate limited"}', "application/json")] * 3
+    gateway = make_gateway(upstream, max_concurrency=4, max_retries=0)
+    try:
+        before = gateway.health()["effective_concurrency"]
+        assert before == 4
+        client = ModelClient(gateway.base_url, "test-model")
+        with pytest.raises(ModelError) as info:
+            client.chat([{"role": "user", "content": "hi"}])
+        assert info.value.status == 429
+        health = gateway.health()
+        assert health["effective_concurrency"] == 2
+        assert health["stats"]["rate_limits"] == 1
+    finally:
+        gateway.stop()

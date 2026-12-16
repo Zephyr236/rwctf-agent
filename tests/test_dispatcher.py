@@ -191,7 +191,7 @@ def test_render_state_contains_sections() -> None:
     assert "容器 OOM 次数: 1" in text
     assert "内存安全阀: 预留 256.0 MB, 每 solver 估算 64.0 MB" in text
     assert "最多还可新增约 12 个 solver" in text
-    assert "模型网关: 并发上限 4, 在途 1, 排队 2" in text
+    assert "模型网关: 硬上限 4" in text and "在途 1, 排队 2" in text
     assert "图: 初始态=否, facts=3, 未认领 intent=1, 进行中 intent=0, hints=1" in text
     assert "[ch2] U · 离线" in text and "已解出" in text
     from arena.dispatcher.state import _fmt_seconds
@@ -382,7 +382,7 @@ def test_dispatcher_fills_missing_codes_and_reuses_on_invalid(tmp_path: Path, gr
     assert third["solvers"] == {"ch1": 3, "ch2": 1}
     assert third["reason"].startswith("reuse previous")
     assert len(allocator.reconciled) == 3
-    assert len(env.reconciled) == 3
+    assert len(env.reconciled) == 5
 
 
 def test_dispatcher_invalid_without_previous(tmp_path: Path, graph_client: GraphClient) -> None:
@@ -454,12 +454,21 @@ def test_dispatcher_sticky_envs_protects_working_challenges(tmp_path: Path, grap
             {"code": "ch2", "online": True, "graph": {"working_intents": 0}},
         ]
     }
-    assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch2", "ch1"]
+    assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch1", "ch2"]
     env.max_online = 1
     assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch1"]
     assert dispatcher._sticky_envs(["ch2"], state, {"ch1"}) == ["ch2"]
     state["challenges"][0]["graph"]["working_intents"] = 0
     assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch2"]
+    env.max_online = 2
+    state["challenges"][0]["graph"]["reason_active"] = True
+    assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch1", "ch2"]
+    state["challenges"][0]["graph"]["reason_active"] = False
+    state["challenges"][0]["graph"]["recent_concluded"] = 2
+    assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch1", "ch2"]
+    state["challenges"][0]["graph"]["recent_concluded"] = 0
+    state["challenges"][0]["graph"]["unclaimed_intents"] = 1
+    assert dispatcher._sticky_envs(["ch2"], state, set()) == ["ch1", "ch2"]
 
 
 def test_dispatcher_solved_provider_and_gateway_metrics(tmp_path: Path, graph_client: GraphClient) -> None:
@@ -476,7 +485,7 @@ def test_dispatcher_solved_provider_and_gateway_metrics(tmp_path: Path, graph_cl
     assert state["challenges"][1]["solved"] is True
     assert state["challenges"][0]["solved"] is False
     assert state["gateway"]["max_concurrency"] == 4
-    assert "模型网关: 并发上限 4" in text
+    assert "模型网关: 硬上限 4" in text
     payload = dispatcher.tick()
     assert payload is not None
     assert allocator.reconciled[0][1] == {"ch2"}
@@ -492,7 +501,7 @@ def test_dispatcher_tick_emits_sticky_event(tmp_path: Path, graph_client: GraphC
     dispatcher.challenges[1] = replace(dispatcher.challenges[1], online=True)
     dispatcher.last_allocation = {"solvers": {"ch1": 1, "ch2": 0}, "envs": ["ch1"], "reason": "old"}
     dispatcher.tick()
-    assert env.reconciled[-1] == ["ch2", "ch1"]
+    assert env.reconciled[-1] == ["ch1", "ch2"]
     assert any(name == "env_sticky_kept" for name, _ in events)
 
 

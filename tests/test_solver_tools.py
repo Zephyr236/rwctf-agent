@@ -86,6 +86,9 @@ def call(tools: SolverTools, name: str, **kwargs) -> str:
 def test_schema_filtering() -> None:
     bootstrap_names = {item["function"]["name"] for item in tool_schemas("bootstrap")}
     assert "conclude_fact" in bootstrap_names and "complete_project" not in bootstrap_names
+    assert {"declare_intent", "declare_intents"} <= bootstrap_names
+    explore_names = {item["function"]["name"] for item in tool_schemas("explore")}
+    assert {"declare_intent", "declare_intents", "conclude_fact"} <= explore_names
     reason_names = {item["function"]["name"] for item in tool_schemas("reason")}
     assert {"complete_project", "declare_intent", "declare_intents", "noop"} <= reason_names
     assert "conclude_fact" not in reason_names
@@ -373,3 +376,27 @@ def test_reason_noop(tmp_path: Path, graph_env) -> None:
     tools = make_tools(tmp_path, graph, task_kind="reason", intent_id=None)
     assert json.loads(call(tools, "noop"))["ok"] is True
     assert tools.final_action == "noop"
+
+
+def test_bootstrap_mid_task_declare_intent_does_not_finish(tmp_path: Path, graph_env) -> None:
+    graph, _ = graph_env
+    tools = make_tools(tmp_path, graph, platform=FakePlatform())
+    result = json.loads(
+        call(
+            tools,
+            "declare_intents",
+            intents=[
+                {"from_facts": ["origin"], "description": "parallel branch A"},
+                {"from_facts": ["origin"], "description": "parallel branch B"},
+            ],
+        )
+    )
+    assert len(result["intents"]) == 2
+    assert tools.final_action is None
+    detail = graph.get_project("ch1")
+    assert any(intent["description"] == "parallel branch A" for intent in detail["intents"])
+    content = json.loads(call(tools, "conclude_fact", description="final summary"))
+    assert content["fact"]["id"] == "f001"
+    assert tools.final_action == "conclude"
+    with pytest.raises(ToolError, match="already finished"):
+        call(tools, "declare_intent", from_facts=["f001"], description="late")

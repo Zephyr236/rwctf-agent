@@ -544,3 +544,14 @@ def test_execute_task_nudge_limit(tmp_path: Path, graph_env: GraphClient) -> Non
     )
     assert outcome.action == "release"
     tools.close()
+
+
+def test_reason_graph_summary_truncates_long_facts(tmp_path: Path, graph_env: GraphClient) -> None:
+    graph_env.heartbeat_intent("ch1", "i001", "w1")
+    graph_env.conclude_intent("ch1", "i001", "w1", "A" * 800)
+    cfg = make_cfg(tmp_path / "work", graph_env)
+    worker = SolverWorker(cfg, model_client=ScriptedModel([]), platform=FakePlatform(), log=lambda _m: None)
+    detail = graph_env.get_project("ch1")
+    summary = worker._reason_graph_summary(detail)
+    assert "…" in summary and len(summary) < 1000
+    assert "f001" in summary

@@ -51,9 +51,11 @@ def render_state(state: dict[str, Any]) -> str:
     stats = gateway.get("stats") if isinstance(gateway, dict) else None
     if isinstance(stats, dict):
         lines.append(
-            f"- 模型网关: 并发上限 {gateway.get('max_concurrency', '?')}, 在途 {stats.get('in_flight', '?')}, "
-            f"排队 {stats.get('waiting', '?')}, 请求 {stats.get('requests', '?')}/完成 {stats.get('completed', '?')}/"
-            f"错误 {stats.get('errors', '?')}/重试 {stats.get('retries', '?')}"
+            f"- 模型网关: 硬上限 {gateway.get('max_concurrency', '?')}, 当前有效并发 "
+            f"{gateway.get('effective_concurrency', gateway.get('max_concurrency', '?'))}, "
+            f"在途 {stats.get('in_flight', '?')}, 排队 {stats.get('waiting', '?')}, 请求 {stats.get('requests', '?')}/"
+            f"完成 {stats.get('completed', '?')}/错误 {stats.get('errors', '?')}/重试 {stats.get('retries', '?')}/"
+            f"限流 {stats.get('rate_limits', 0)}"
         )
     lines.append("")
     lines.append("## 每道题状态")

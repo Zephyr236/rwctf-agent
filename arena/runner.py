@@ -197,6 +197,18 @@ def _snapshot_view(probe: ResourceProbe) -> dict[str, object]:
         return {}
 
 
+def _scrub_runtime_secrets() -> None:
+    """从 runner 进程环境中移除平台/模型凭据，避免 solver 通过 /proc/1/environ 读取并使用。"""
+    for key in (
+        "ARENA_SOLVER_TOKEN",
+        "ARENA_SOLVER_TOKEN_FILE",
+        "ARENA_MODEL_API_KEY",
+        "ARENA_MODEL_API_KEY_FILE",
+        "BENCHMARK_TOKEN",
+    ):
+        os.environ.pop(key, None)
+
+
 def _make_runlog(path: Path) -> Callable[[str, dict[str, Any] | None], None]:
     lock = threading.Lock()
 
@@ -285,6 +297,7 @@ def run_attempt(
     poll_interval_s: float = 0.2,
 ) -> dict[str, Any]:
     config.validate()
+    _scrub_runtime_secrets()
     stop_event = stop_event or threading.Event()
     started = clock()
     duration = config.limits.attempt_duration_s
@@ -316,7 +329,6 @@ def run_attempt(
         if not challenges:
             raise RuntimeError("no challenges returned by the platform")
         runlog("run_started", {"run_id": run_id, "challenges": len(challenges), "deadline": deadline})
-
         staging = run_dir / "staging"
         _stage_challenges(platform_client, graph_client, staging, challenges, runlog)
 
@@ -346,6 +358,13 @@ def run_attempt(
             clock=clock,
             on_event=runlog,
         )
+
+        def add_env_hint(code: str, content: str, creator: str) -> None:
+            try:
+                graph_client.add_hint(code, content, creator)
+            except GraphError:
+                return
+
         env_controller = OnlineEnvController(
             platform_client,
             max_online=config.limits.max_online_envs,
@@ -353,6 +372,7 @@ def run_attempt(
             retry_s=config.dispatcher.env_retry_s,
             clock=clock,
             on_event=runlog,
+            on_hint=add_env_hint,
         )
         dispatcher = Dispatcher(
             config=config.dispatcher,

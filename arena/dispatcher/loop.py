@@ -89,6 +89,8 @@ class Dispatcher:
                     "fact_count": 0,
                     "unclaimed_intents": 0,
                     "working_intents": 0,
+                    "reason_active": False,
+                    "recent_concluded": 0,
                     "hint_count": 0,
                     "recent_facts": [],
                 },
@@ -103,6 +105,9 @@ class Dispatcher:
         initial = fact_ids <= {"origin", "goal"} and not ordinary
         unclaimed = sum(1 for i in intents if i.get("to") is None and i.get("worker") is None)
         working = sum(1 for i in intents if i.get("to") is None and i.get("worker") is not None)
+        reason = detail["project"].get("reason")
+        reason_active = isinstance(reason, dict) and bool(reason.get("worker"))
+        recent_concluded = sum(1 for i in intents if i.get("to") is not None and i.get("id") != "i001")
         recent = [fact["description"][:160] for fact in facts[-2:]]
         completed = detail["project"]["status"] == "completed"
         return (
@@ -111,6 +116,8 @@ class Dispatcher:
                 "fact_count": len(facts),
                 "unclaimed_intents": unclaimed,
                 "working_intents": working,
+                "reason_active": reason_active,
+                "recent_concluded": recent_concluded,
                 "hint_count": len(hints),
                 "recent_facts": recent,
             },
@@ -189,28 +196,37 @@ class Dispatcher:
         os.replace(tmp, path)
 
     def _sticky_envs(self, proposed: list[str], state: dict[str, Any], solved: set[str]) -> list[str]:
-        """未解出且仍有 working Intent 的已有环境必须保留，防止解题中途被换走导致靶机失联。"""
+        """未解出且仍有活跃 Intent/reason 租约/探索结论的题，其已有环境优先保留，防止解题中途被换走。"""
         previous = list((self.last_allocation or {}).get("envs", []))
         entries = {entry["code"]: entry for entry in state.get("challenges", [])}
-        result = list(dict.fromkeys(proposed))
+        sticky: list[str] = []
         for code in previous:
-            if code in result or code in solved:
+            if code in solved or code in sticky:
                 continue
             entry = entries.get(code)
             if not entry or not entry.get("online"):
                 continue
             graph_state = entry.get("graph") or {}
-            if int(graph_state.get("working_intents", 0)) <= 0:
-                continue
-            if len(result) < self.env_controller.max_online:
+            active = (
+                int(graph_state.get("working_intents", 0)) > 0
+                or int(graph_state.get("unclaimed_intents", 0)) > 0
+                or bool(graph_state.get("reason_active"))
+                or int(graph_state.get("recent_concluded", 0)) > 0
+            )
+            if active:
+                sticky.append(code)
+        result = list(sticky)
+        for code in dict.fromkeys(proposed):
+            if code not in result:
                 result.append(code)
-            elif result:
-                result[-1] = code
         return result[: self.env_controller.max_online]
 
     def tick(self) -> dict[str, Any] | None:
         """执行一次调度：构建状态→调模型→校验补全→调和环境与 solver→写 dispatcher.json。"""
         state_text, _state, solved = self.build_state()
+        if self.last_allocation is not None:
+            # 先用上一次 desired 调和环境，避免模型慢/超时期间环境维护被阻塞。
+            self.env_controller.reconcile(self.last_allocation.get("envs", []))
         codes = [challenge.code for challenge in self.challenges]
         online_codes = [challenge.code for challenge in self.challenges if challenge.online]
         allocation = decide(

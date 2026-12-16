@@ -15,7 +15,9 @@ SYSTEM_PROMPT = """你是一个自主解题的 solver，在一个授权的 CTF �
 5. Fact 描述要客观、精炼，写清关键洞见和结果（包括失败尝试的客观结论）。
 6. 时间有限：优先推进最可能成功的路径；完成一个具体验证或遇到硬阻塞就尽快用 conclude_fact 落 Fact，
    不要为了耗时间拖到超时；不要放弃，持续尝试直到解出或时间用完。
-7. 不要打印、记录或泄露任何凭据或环境变量（token、API key、proxy 账号密码等）。"""
+7. 分析途中一旦发现彼此独立的子问题/分支（例如源码审计、抓包还原、环境侦察、写利用脚本），立即调用
+   declare_intent / declare_intents 把它丢到图上，让其他空闲 solver 并行认领；不要等到 conclude_fact 才写。
+8. 不要打印、记录或泄露任何凭据或环境变量（token、API key、proxy 账号密码等）。"""
 
 NUDGE_PROMPT = "请现在调用最终工具结束本任务，不要只输出文本。"
 
@@ -42,7 +44,8 @@ def bootstrap_prompt(origin: str, goal: str, hints_json: str, graph_yaml: str, t
 - 如果已解出：description 写关键结论（包含 flag 与平台校验结果），并传 `complete_from=["self"]`（表示用刚写入的
   这条 Fact 完成项目）和 complete_description。
 - 如果时间快到或确实无法继续：description 写你已确认的最关键客观发现（即使是初步进展）。
-- 每完成一轮清晰验证或遇到硬阻塞就尽早 conclude_fact，不要拖到超时；不要过早放弃。"""
+- 每完成一轮清晰验证或遇到硬阻塞就尽早 conclude_fact，不要拖到超时；不要过早放弃。
+- 分析途中发现独立子问题/分支时，随时用 declare_intent / declare_intents 创建新 Intent（这不会结束当前任务）。"""
 
 
 def explore_prompt(intent_id: str, intent_description: str, graph_yaml: str, time_left_s: int) -> str:
@@ -58,6 +61,7 @@ def explore_prompt(intent_id: str, intent_description: str, graph_yaml: str, tim
 
 执行这条探索。一旦完成核心验证/尝试就立即调用 conclude_fact(description=客观结论)（即使尝试失败，
 也要写客观结论），不要拖到时间耗尽；或调用 release_intent(reason=硬失败原因，例如环境不可用且无法继续）。
+途中发现独立子问题/分支时，随时用 declare_intent / declare_intents 创建新 Intent（不会结束当前任务）。
 如果据此找到 flag 并 submit_flag 成功：在 conclude_fact 里同时传 `complete_from=["self"]` 和 complete_description。"""
 
 

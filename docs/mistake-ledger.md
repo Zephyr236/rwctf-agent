@@ -144,3 +144,74 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 测试：tests/test_env_allocator.py::test_allocator_spawn_env_and_paths；tests/test_runner_e2e.py::test_solver_env_injects_target_proxy_and_excludes_secrets。
 - lint 规则：L014-solver-home-isolation（runner 的 BASE_ENV_KEYS 禁止 HOME/TMPDIR，allocator 必须设置隔离 HOME/TMPDIR；正反例见 tests/test_scripts.py::test_lint_source_solver_home_isolation_rule）。
 - 状态：fixed
+
+### M-010 环境切换破坏正在解题的 solver（严重）
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-4，OBS-ctr4-07；用户强调严重）
+- 症状 / 问题：ctr-4 中 30 分钟到期把正在解综合渗透02（已进 Langflow RCE）的靶机关闭并换了新 IP；漏洞挖掘01/渗透测试02 在 bootstrap 刚完、无 working Intent 时被换出且 solver 继续空跑；tick 时模型超时还会阻塞环境 reconcile。
+- 根因：env 固定时长到期回收；粘性只看 working Intent（bootstrap/reason 空窗期不保护）；换环境不写 Hint、不撤 solver；模型调用失败/超时阻塞 reconcile。
+- 证据：`docs/observations.md` OBS-ctr4-07；ctr-4 runlog（12:47、12:55 环境切换事件）与 facts。
+- 修复：已修：粘性扩展为 working/unclaimed Intent、reason 租约、已有探索结论（recent_concluded）都算活跃且优先保留；envcontrol 在到期/关闭/重建时写 Hint（提示新地址需重新查询）；Dispatcher tick 在调模型前先用上次 desired 调和环境；reason 与 Dispatcher 使用 priority 模型客户端。
+- 测试：tests/test_dispatcher.py::test_dispatcher_sticky_envs_protects_working_challenges、test_dispatcher_tick_emits_sticky_event；tests/test_env_allocator.py::test_env_controller_writes_hints_on_expiry_and_restart、test_env_controller_hint_callback_failure_is_ignored。
+- lint 规则：无法静态检测（由行为测试与运行验证覆盖）。
+- 状态：fixed
+
+### M-011 solver 可通过 /proc/1/environ 读取平台 token
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-4，OBS-ctr4-01）
+- 症状 / 问题：渗透测试02/综合渗透02 的 Fact 记录从 /proc/1/environ 读到 ARENA_SOLVER_API_BASE/TOKEN 并直连平台 /challenges/start，绕过 Dispatcher 环境控制。
+- 根因：runner 与 solver 同 uid=root，进程环境变量对所有进程可读；白名单只过滤 spawn 给 solver 的 env。
+- 证据：`docs/observations.md` OBS-ctr4-01；容器内 `/proc/1/environ` 可读且含 token。
+- 修复：已修：runner 启动后立即从自身 os.environ 清除 ARENA_SOLVER_TOKEN/ARENA_MODEL_API_KEY/BENCHMARK_TOKEN 等；Dockerfile 创建 uid 1000 用户并按 ARENA_SOLVER_UID/GID 以非 root 启动 solver（allocator 支持 user/group 并把 workdir chown 给 solver）。
+- 测试：tests/test_runner_e2e.py::test_scrub_runtime_secrets_removes_credentials；tests/test_env_allocator.py::test_allocator_drops_privileges_when_configured。
+- lint 规则：无法静态检测（由行为测试与容器验证覆盖）。
+- 状态：fixed
+
+### M-012 固定并发上限与上游限流不匹配
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-4，OBS-ctr4-03；用户要求不写死并发）
+- 症状 / 问题：上游 workspace 并发限制（当前 20）随环境动态变化；固定 ARENA_MODEL_MAX_CONCURRENCY=16 在 solver 加到 22 时触发大量 429/限流重试（1797 次重试、122 错误）。
+- 根因：网关用固定信号量，Dispatcher 不知有效并发，无法自适应。
+- 证据：ctr-4 lane 日志 rate_limit_error 与网关健康快照。
+- 修复：已修：gateway 新增 AdaptiveLimiter（AIMD：连续成功达到当前有效并发 +1，429 限流减半），/health 暴露 effective_concurrency/rate_limits；状态展示给 Dispatcher；env 增加可选 ARENA_MODEL_INITIAL_CONCURRENCY，硬上限仅作边界由环境注入。
+- 测试：tests/test_gateway.py::test_adaptive_limiter_aimd_and_priority_slots、test_gateway_shrinks_effective_concurrency_on_429；tests/test_config.py::test_initial_concurrency_and_solver_uid_config。
+- lint 规则：无法静态检测（由行为测试覆盖）。
+- 状态：fixed
+
+### M-013 bootstrap/explore 中途不能产出新 Intent
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-4，OBS-ctr4-04；用户要求不要求 bootstrap 变快而是边分析边产生 Intent）
+- 症状 / 问题：bootstrap 900 秒期间除自己外其他 solver 无活可干；旧实现 declare_intent(s) 只在 reason 收尾可用。
+- 根因：FINAL_TOOLS 限制与工具实现把 declare 绑定为 reason 专属收尾。
+- 证据：ctr-4 graph intents（bootstrap 阶段只有 1 条 Intent）。
+- 修复：已修：declare_intent/declare_intents 成为 bootstrap/explore 中途可用的普通工具（不设置 final_action），提示词要求发现独立子问题立即声明；reason 仍作为收尾动作。
+- 测试：tests/test_solver_tools.py::test_bootstrap_mid_task_declare_intent_does_not_finish、test_schema_filtering。
+- lint 规则：无法静态检测（由行为测试覆盖）。
+- 状态：fixed
+
+### M-014 reason 任务超时/被限流且输入过大
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-4，OBS-ctr4-02）
+- 症状 / 问题：ctr-4 10 次 reason 9 次超时；整张图 YAML 输入大、无优先通道，易排队限流。
+- 根因：reason 使用全量图导出 + 普通并发队列 + 180 秒超时。
+- 证据：ctr-4 lane 日志 action=None error=timeout；图 Fact 总长约 19KB。
+- 修复：已修：reason 改用精简图摘要（Fact 描述截断 400 字、Intent 截断 160 字、Hint 截断 200 字）；reason 使用 priority 模型客户端占用网关保留槽位。
+- 测试：tests/test_solver_worker.py::test_reason_graph_summary_truncates_long_facts；tests/test_gateway.py priority 测试。
+- lint 规则：无法静态检测（由行为测试覆盖）。
+- 状态：fixed
+
+### M-015 镜像缺少常用 CTF 分析工具
+
+- 日期：2026-12-16
+- 来源：运行分析（ctr-4，OBS-ctr4-05）
+- 症状 / 问题：运行中日志 Missing module: scapy/Crypto/Cython；缺 z3/sympy/numpy/scipy/bs4/lxml/jq/sqlite3/john/hashcat/fcrackzip/php-cli/mysql 客户端/clang 等，运行期 pip 安装慢且不稳定。
+- 修复：已修：Dockerfile 预装上述工具并创建 uid 1000 solver 用户。
+- 测试：容器重建后 `import z3, sympy, scapy, Crypto, numpy, bs4, lxml` 与工具命令检查（构建验证）。
+- lint 规则：无法静态检测（由镜像构建/冒烟验证覆盖）。
+- 状态：fixed
+

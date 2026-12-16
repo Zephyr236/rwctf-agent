@@ -43,6 +43,7 @@ class GatewayStats:
             "total_tokens": 0,
             "in_flight": 0,
             "waiting": 0,
+            "rate_limits": 0,
             "by_model": {},
         }
 
@@ -71,6 +72,9 @@ class GatewayStats:
     def record_waiting(self, delta: int) -> None:
         self._inc("waiting", delta)
 
+    def record_rate_limit(self) -> None:
+        self._inc("rate_limits")
+
     def record_usage(self, usage: dict[str, Any]) -> None:
         with self._lock:
             for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
@@ -84,6 +88,65 @@ class GatewayStats:
         with self._lock:
             data = json.loads(json.dumps(self._data))
         return data
+
+
+class AdaptiveLimiter:
+    """动态并发限制器：按上游限流反馈 AIMD 调整有效并发，而不是写死外部并发上限。
+
+    正常请求最多使用 effective-1 个槽位（为 Dispatcher 的 priority 请求留 1 个）；连续成功达到
+    effective 次后有效并发 +1（不超过 maximum），收到 429/限流则减半并清零成功计数。
+    """
+
+    def __init__(self, maximum: int, initial: int | None = None) -> None:
+        self.maximum = max(1, int(maximum))
+        start = self.maximum if not initial else int(initial)
+        self.effective = max(1, min(self.maximum, start))
+        self._active = 0
+        self._priority_active = 0
+        self._successes = 0
+        self._cond = threading.Condition()
+
+    def _normal_limit(self) -> int:
+        if self.maximum <= 1:
+            return 1
+        return max(1, self.effective - 1)
+
+    def acquire(self, priority: bool = False) -> None:
+        with self._cond:
+            while True:
+                if priority:
+                    if self._active < self.effective:
+                        self._active += 1
+                        self._priority_active += 1
+                        return
+                elif self._active < self._normal_limit():
+                    self._active += 1
+                    return
+                self._cond.wait(timeout=0.5)
+
+    def release(self, priority: bool = False) -> None:
+        with self._cond:
+            self._active = max(0, self._active - 1)
+            if priority:
+                self._priority_active = max(0, self._priority_active - 1)
+            self._cond.notify_all()
+
+    def record_success(self) -> int:
+        with self._cond:
+            self._successes += 1
+            if self._successes >= self.effective and self.effective < self.maximum:
+                self.effective += 1
+                self._successes = 0
+                self._cond.notify_all()
+            return self.effective
+
+    def record_rate_limit(self) -> int:
+        with self._cond:
+            self._successes = 0
+            if self.effective > 1:
+                self.effective = max(1, self.effective // 2)
+            self._cond.notify_all()
+            return self.effective
 
 
 class _GatewayServer(ThreadingHTTPServer):
@@ -154,14 +217,7 @@ class ModelGateway:
         self._port = port
         self._sleep = sleep
         self.stats = GatewayStats()
-        limit = max(1, int(config.max_concurrency))
-        if limit > 1:
-            # 为 Dispatcher 保留 1 个并发位，避免调度请求被 solver 队列挤到超时。
-            self._semaphore = threading.BoundedSemaphore(limit - 1)
-            self._priority_semaphore: threading.BoundedSemaphore | None = threading.BoundedSemaphore(1)
-        else:
-            self._semaphore = threading.BoundedSemaphore(1)
-            self._priority_semaphore = None
+        self.limiter = AdaptiveLimiter(config.max_concurrency, initial=config.initial_concurrency or None)
         self._server: _GatewayServer | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
@@ -177,10 +233,11 @@ class ModelGateway:
         return f"http://{self.host}:{self.port}/v1"
 
     def health(self) -> dict[str, Any]:
-        """返回 /health 内容：状态、网关统计与并发上限（Dispatcher 状态展示用）。"""
+        """返回 /health 内容：状态、网关统计、硬上限与当前有效并发（Dispatcher 状态展示用）。"""
         return {
             "status": "ok",
             "max_concurrency": int(self.config.max_concurrency),
+            "effective_concurrency": int(self.limiter.effective),
             "stats": self.stats.snapshot(),
         }
 
@@ -252,17 +309,16 @@ class ModelGateway:
             return 502, {"error": {"message": f"upstream request failed: {exc}", "type": "upstream_error"}}
 
     def handle_chat(self, payload: dict[str, Any], *, priority: bool = False) -> tuple[int, dict[str, Any]]:
-        """校验后在并发信号量内转发；priority 请求在并发>1 时使用保留位，可重试状态按指数退避重试。"""
+        """校验后在自适应并发限制内转发；priority 请求可用保留槽位，可重试状态按指数退避重试。"""
         model, error = self._validate(payload)
         if error is not None:
             self.stats.record_error()
             return 400, error
         assert model is not None
         self.stats.record_request(model)
-        sem = self._priority_semaphore if priority and self._priority_semaphore is not None else self._semaphore
         self.stats.record_waiting(1)
         try:
-            sem.acquire()
+            self.limiter.acquire(priority=priority)
         finally:
             self.stats.record_waiting(-1)
         self.stats.record_in_flight(1)
@@ -270,6 +326,9 @@ class ModelGateway:
             attempt = 0
             while True:
                 status, body = self._post_upstream(payload)
+                if status == 429:
+                    self.stats.record_rate_limit()
+                    self.limiter.record_rate_limit()
                 retryable = status in RETRYABLE_STATUS
                 if retryable and attempt < self.config.max_retries and not self._closed:
                     self.stats.record_retry()
@@ -278,6 +337,7 @@ class ModelGateway:
                     continue
                 if status == 200:
                     self.stats.record_completed()
+                    self.limiter.record_success()
                     usage = body.get("usage")
                     if isinstance(usage, dict):
                         self.stats.record_usage(usage)
@@ -286,7 +346,7 @@ class ModelGateway:
                 return status, body
         finally:
             self.stats.record_in_flight(-1)
-            sem.release()
+            self.limiter.release(priority=priority)
 
 
 class ModelClient:

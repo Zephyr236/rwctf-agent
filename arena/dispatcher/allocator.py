@@ -145,21 +145,48 @@ class SolverAllocator:
         # 每个 solver 拥有独立的 HOME/TMPDIR，避免通过共享家目录交换或读取文件（INV-6）。
         tmp_dir = workdir / ".tmp"
         tmp_dir.mkdir(parents=True, exist_ok=True)
+        if self.config.solver_uid is not None:
+            gid = self.config.solver_gid if self.config.solver_gid is not None else self.config.solver_uid
+            for path in [workdir, *workdir.rglob("*")]:
+                try:
+                    os.chown(path, self.config.solver_uid, gid)
+                except OSError:
+                    continue
         env["HOME"] = str(workdir)
         env["TMPDIR"] = str(tmp_dir)
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = str(self.repo_root) + (os.pathsep + existing if existing else "")
+        extra: dict[str, Any] = {}
+        if self.config.solver_uid is not None:
+            extra["user"] = self.config.solver_uid
+        if self.config.solver_gid is not None:
+            extra["group"] = self.config.solver_gid
         # start_new_session 让 solver 与 bash 子任务同属一个进程组，停止时整组清理。
-        with open(log_path, "ab") as log_handle:
-            proc = self._popen(
-                command,
-                cwd=str(workdir),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=log_handle,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+        try:
+            with open(log_path, "ab") as log_handle:
+                proc = self._popen(
+                    command,
+                    cwd=str(workdir),
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_handle,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    **extra,
+                )
+        except (PermissionError, OSError):
+            if "user" not in extra and "group" not in extra:
+                raise
+            with open(log_path, "ab") as log_handle:
+                proc = self._popen(
+                    command,
+                    cwd=str(workdir),
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_handle,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
         handle = SolverHandle(
             worker_id=worker_id, challenge=code, lane=lane, proc=proc, workdir=workdir, started_at=self.clock()
         )

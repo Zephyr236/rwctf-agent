@@ -45,6 +45,7 @@ class SolverWorker:
         *,
         graph: GraphClient | None = None,
         model_client: Any = None,
+        reason_model_client: Any = None,
         platform: PlatformClient | None = None,
         stop_event: threading.Event | None = None,
         clock: Callable[[], float] = time.time,
@@ -53,6 +54,14 @@ class SolverWorker:
         self.cfg = cfg
         self.graph = graph or GraphClient(cfg.graph_url)
         self.model_client = model_client or ModelClient(cfg.gateway_url, cfg.model_name, timeout_s=cfg.model_timeout_s)
+        if reason_model_client is not None:
+            self.reason_model_client = reason_model_client
+        elif model_client is None:
+            self.reason_model_client = ModelClient(
+                cfg.gateway_url, cfg.model_name, timeout_s=cfg.model_timeout_s, priority=True
+            )
+        else:
+            self.reason_model_client = self.model_client
         self.platform = platform if platform is not None else SubmitProxyClient(cfg.platform_proxy_url)
         self.stop_event = stop_event or threading.Event()
         self.clock = clock
@@ -115,7 +124,7 @@ class SolverWorker:
             outcome = execute_task(
                 task_kind=task_kind,
                 messages=messages,
-                model_client=self.model_client,
+                model_client=self.reason_model_client if task_kind == "reason" else self.model_client,
                 tools=tools,
                 timeout_s=self._task_timeout(task_kind),
                 wrap_timeout_s=self._wrap_timeout(),
@@ -163,12 +172,32 @@ class SolverWorker:
         prompt = prompts.explore_prompt(intent_id, description, graph_yaml, self._time_left())
         self._execute("explore", intent_id, prompt)
 
+    def _reason_graph_summary(self, detail: dict[str, Any]) -> str:
+        """构建 reason 用的精简图摘要：Fact 描述截断，减少 token 与延迟（完整图可用 read_graph 工具读取）。"""
+        lines = ["# 图摘要（完整内容可用 read_graph 查看）"]
+        lines.append("## facts")
+        for fact in detail["facts"]:
+            text = fact["description"].replace("\n", " ")
+            if len(text) > 400:
+                text = text[:400] + " …"
+            lines.append(f"- {fact['id']}: {text}")
+        lines.append("## intents")
+        for intent in detail["intents"]:
+            status = (
+                "concluded->" + str(intent.get("to") or "goal")
+                if intent.get("to")
+                else ("working" if intent.get("worker") else "unclaimed")
+            )
+            lines.append(f"- {intent['id']} [{status}] {(intent.get('description') or '')[:160]}")
+        hints = detail.get("hints") or []
+        if hints:
+            lines.append("## hints")
+            for hint in hints:
+                lines.append(f"- {str(hint.get('content') or '')[:200]}")
+        return "\n".join(lines)
+
     def _run_reason(self, detail: dict[str, Any]) -> None:
-        try:
-            graph_yaml = str(self.graph.export(self.cfg.challenge, "yaml"))
-        except GraphError:
-            self._release_reason_quietly()
-            return
+        graph_yaml = self._reason_graph_summary(detail)
         fact_ids = [fact["id"] for fact in detail["facts"]]
         open_intents = [
             {

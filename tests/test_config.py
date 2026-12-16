@@ -139,3 +139,18 @@ def test_extra_model_headers_config(tmp_path: Path) -> None:
         except ValueError:
             continue
         raise AssertionError(f"expected failure for {raw!r}")
+
+
+def test_initial_concurrency_and_solver_uid_config(tmp_path: Path) -> None:
+    env = valid_env(tmp_path, ARENA_MODEL_MAX_CONCURRENCY="16", ARENA_MODEL_INITIAL_CONCURRENCY="4")
+    cfg = load_env_config(env)
+    assert cfg.model.max_concurrency == 16
+    assert cfg.model.initial_concurrency == 4
+    cfg2 = load_env_config(valid_env(tmp_path, ARENA_SOLVER_UID="1000", ARENA_SOLVER_GID="1001"))
+    assert cfg2.dispatcher.solver_uid == 1000 and cfg2.dispatcher.solver_gid == 1001
+    for bad in ({"ARENA_MODEL_INITIAL_CONCURRENCY": "99"}, {"ARENA_SOLVER_UID": "abc"}):
+        try:
+            load_env_config(valid_env(tmp_path, **bad))
+        except ValueError:
+            continue
+        raise AssertionError(f"expected failure for {bad}")
