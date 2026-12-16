@@ -542,3 +542,16 @@ def test_lint_source_ctr5_new_rules() -> None:
         item["rule"]
         for item in lint_rules.lint_source("arena/dispatcher/loop.py", "def _sticky_envs(self): pass\nhas_worker = 1\n")
     }
+
+
+def test_lint_dockerfile_toolchain_rule(tmp_path: Path) -> None:
+    from pathlib import Path as _P
+
+    good = _P(tmp_path / "Dockerfile")
+    good.write_text(
+        "z3 sympy pycryptodome scapy jq sqlite3 hashcat john useradd ARENA_SOLVER_UID=1000\n", encoding="utf-8"
+    )
+    assert lint_rules.lint_repo(tmp_path) == []
+    good.write_text("FROM scratch\n", encoding="utf-8")
+    rules = {item["rule"] for item in lint_rules.lint_repo(tmp_path)}
+    assert "L027-image-ctf-toolchain" in rules

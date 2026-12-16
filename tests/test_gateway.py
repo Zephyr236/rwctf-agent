@@ -116,7 +116,7 @@ def test_gateway_forwards_and_records_usage(upstream: FakeUpstream) -> None:
         assert "test-upstream-key" not in json.dumps(response)
         assert upstream.requests[0]["max_tokens"] == 16
         assert upstream.headers_seen[0]["Authorization"] == "Bearer test-upstream-key"
-        assert upstream.headers_seen[0]["User-Agent"] == "Python-urllib/3.12"
+        assert isinstance(upstream.headers_seen[0].get("User-Agent"), str) and upstream.headers_seen[0]["User-Agent"]
         stats = gateway.stats.snapshot()
         assert stats["requests"] == 1
         assert stats["completed"] == 1

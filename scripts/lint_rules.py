@@ -257,6 +257,26 @@ def _lint_ctr5_rules(relpath: str, text: str) -> list[dict[str, Any]]:
                 "reason prompt must use a truncated compact graph summary",
             )
         )
+    if relpath == "Dockerfile":
+        for tool in ("z3", "sympy", "pycryptodome", "scapy", "jq", "sqlite3", "hashcat", "john", "useradd"):
+            if tool not in text:
+                violations.append(
+                    _violation(
+                        relpath,
+                        1,
+                        "L027-image-ctf-toolchain",
+                        f"Dockerfile must preinstall {tool} for CTF analysis",
+                    )
+                )
+        if "ARENA_SOLVER_UID=1000" not in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L027-image-ctf-toolchain",
+                    "Dockerfile must default ARENA_SOLVER_UID=1000",
+                )
+            )
     if relpath == "arena/dispatcher/loop.py" and (
         "_sticky_envs" not in text or "_safe_hint" in text or "has_worker" not in text
     ):
@@ -351,11 +371,16 @@ def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
 def iter_source_files(root: Path) -> list[Path]:
     files: list[Path] = []
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix not in (".py", ".md", ".toml", ".yaml", ".yml"):
+        if not path.is_file():
+            continue
+        relpath = str(path.relative_to(root))
+        if relpath == "Dockerfile":
+            files.append(path)
+            continue
+        if path.suffix not in (".py", ".md", ".toml", ".yaml", ".yml"):
             continue
         if any(part in SKIP_DIRS for part in path.parts):
             continue
-        relpath = str(path.relative_to(root))
         if relpath.startswith(("arena/", "scripts/", "tests/")):
             files.append(path)
     return files

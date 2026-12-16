@@ -212,7 +212,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 症状 / 问题：运行中日志 Missing module: scapy/Crypto/Cython；缺 z3/sympy/numpy/scipy/bs4/lxml/jq/sqlite3/john/hashcat/fcrackzip/php-cli/mysql 客户端/clang 等，运行期 pip 安装慢且不稳定。
 - 修复：已修：Dockerfile 预装上述工具并创建 uid 1000 solver 用户。
 - 测试：容器重建后 `import z3, sympy, scapy, Crypto, numpy, scipy, bs4, lxml, PIL` 全部通过（用 Crypto 别名链接）；jq/sqlite3/fcrackzip/hashcat/john/php/mysql/clang 与 uid 1000 solver 用户已装。
-- lint 规则：无法静态检测（由镜像构建/冒烟验证覆盖）。
+- lint 规则：L027-image-ctf-toolchain（Dockerfile 必须包含 z3/sympy/pycryptodome/scapy/jq/sqlite3/hashcat/john/useradd 与 ARENA_SOLVER_UID=1000；正反例见 tests/test_scripts.py::test_lint_dockerfile_toolchain_rule）。
 - 状态：fixed
 
 ### M-016 solver 无正规渠道获取在线靶机地址（严重）
