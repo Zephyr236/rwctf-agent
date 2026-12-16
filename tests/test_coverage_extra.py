@@ -190,30 +190,6 @@ def test_worker_graph_export_errors_release(tmp_path: Path, graph: GraphClient) 
     assert client.get_project("ch1")["project"]["reason"] is None
 
 
-def test_worker_bootstrap_concluded_returns_idle(tmp_path: Path, graph: GraphClient) -> None:
-    detail = graph.get_project("ch1")
-    detail["intents"] = [
-        {
-            "id": "i001",
-            "description": "bootstrap",
-            "creator": "dispatcher.bootstrap",
-            "to": "f999",
-            "worker": "w1",
-            "status": "concluded",
-        }
-    ]
-
-    class StubGraph:
-        def get_project(self, _code: str):
-            return detail
-
-    cfg = make_cfg(tmp_path, graph)
-    worker = SolverWorker(
-        cfg, graph=StubGraph(), model_client=ScriptedModel([]), platform=FakePlatform(), log=lambda _m: None
-    )
-    assert worker.step() == "idle"
-
-
 def test_worker_heartbeat_during_slow_model(tmp_path: Path, graph: GraphClient, monkeypatch) -> None:
     beats: list[int] = []
     original_heartbeat = graph.heartbeat_intent

@@ -204,8 +204,6 @@ class SolverWorker:
                 with contextlib.suppress(GraphError):
                     self.graph.create_intent(self.cfg.challenge, ["origin"], BOOTSTRAP_DESCRIPTION, BOOTSTRAP_CREATOR)
                 return "idle"
-            if bootstrap.get("to") is not None:
-                return "idle"
             try:
                 self.graph.heartbeat_intent(self.cfg.challenge, bootstrap["id"], self.cfg.worker_id)
             except GraphError:

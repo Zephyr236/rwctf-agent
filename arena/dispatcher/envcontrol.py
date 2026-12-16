@@ -198,7 +198,7 @@ class OnlineEnvController:
             return result
 
     def close_all(self) -> None:
-        """退出时关闭所有非 idle 环境（含 close_failed/closing），等待线程后对遗留项同步补关。"""
+        """退出时关闭所有非 idle 环境（含 starting/closing/close_failed），等待线程后对遗留项同步补关。"""
         with self._lock:
             for rec in list(self._states.values()):
                 rec.desired = False
@@ -212,7 +212,7 @@ class OnlineEnvController:
             leftover = [
                 code
                 for code, rec in list(self._states.items())
-                if rec.status in ("ready", "failed", "expired", "close_failed", "closing")
+                if rec.status in ("starting", "ready", "failed", "expired", "close_failed", "closing")
             ]
         for code in leftover:
             self._do_close(code, "shutdown")

@@ -117,7 +117,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 根因：`ModelConfig.max_concurrency=8` 为代码默认且 Dispatcher 看不到网关队列；Dispatcher 与 solver 共用同一并发池，无优先通道。
 - 证据：`docs/observations.md` OBS-ctr2-02/06；ctr-2 `/health`、runlog、容器日志。
 - 修复：部分已修：网关为 Dispatcher（priority 请求）保留 1 个并发位，新增 in_flight/waiting 指标并通过 ModelClient.health 展示给 Dispatcher；上游并发基准/自适应默认值待做。
-- 测试：tests/test_gateway.py::test_gateway_priority_lane_and_health_metrics；tests/test_dispatcher.py::test_render_state_contains_sections（状态含网关指标）。
+- 测试：tests/test_gateway.py::test_gateway_priority_lane_and_health_metrics；tests/test_dispatcher.py::test_render_state_contains_sections（状态含网关指标）；tests/test_scripts.py::test_lint_source_more_regression_rules（L016 正反例）。
 - lint 规则：L016-model-concurrency-env（模型并发入口必须保留 ARENA_MODEL_MAX_CONCURRENCY 注入；默认值调整仍待基准实验）。
 - 状态：open
 
@@ -129,7 +129,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 根因：HTTP handler 写回客户端已断开连接；Dispatcher 线程遍历共享字典时被并发修改，日志未带 traceback。
 - 证据：`docs/observations.md` OBS-ctr2-05/10；`/tmp/ctr2.log`。
 - 修复：已修：graph/gateway/proxy 三个 HTTP handler 捕获 BrokenPipe/ConnectionReset；Dispatcher `_loop` 意外异常事件附带 traceback。
-- 测试：tests/test_scripts.py::test_lint_source_new_regression_rules（L012/L013 正反例）；下一轮运行日志验证 0 BrokenPipe 行、0 dispatcher unexpected error。
+- 测试：tests/test_scripts.py::test_lint_source_new_regression_rules（L012/L013 正反例）与 test_lint_source_more_regression_rules（L017 正反例）；下一轮运行日志验证 0 BrokenPipe 行、0 dispatcher unexpected error。
 - lint 规则：L012-broken-pipe（arena 中包含 self.wfile.write 的文件必须处理 BrokenPipeError）；L013-dispatcher-traceback（dispatcher unexpected error 分支必须记录 traceback）；L017-dict-iteration-snapshot（allocator/envcontrol 遍历共享状态字典必须用 list() 快照）。
 - 状态：fixed
 
