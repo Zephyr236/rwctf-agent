@@ -189,3 +189,71 @@
 - 固定内存预留 2GB + 256MB/solver 过保守：已改动态预留（上限 8%，256–1024MB）+ 实测 RSS 估算；
   cgroup 可用内存扣除可回收缓存；新增 swap/OOM 展示与 OOM 优先级（solver `oom_score_adj=500`，主进程 `-500`）。
 - `spawn_blocked` 重复触发：已把安全阀可新增数量显示给 Dispatcher（本轮观察）。
+
+## 2026-12-16 ctr-4 容器内测评（新模型提供商 opencode.ai/zen/go + deepseek-v4.1-flash，60 分钟，进行中记录）
+
+配置：与 ctr-2/3 相同容器资源（5GB+1GB swap、4 核），模型换为 `deepseek-v4.1-flash`，`ARENA_MODEL_MAX_CONCURRENCY=16`，
+注入 `ARENA_MODEL_EXTRA_HEADERS`（User-Agent + x-opencode-session）。运行中（12:47 UTC 时约 30 分钟）。
+
+### 已观察到的正向结果
+
+- 新上游明显更快更稳：网关 597 请求 / 564 完成 / 21 错误 / 286 重试 / 1938 万 tokens（同期核心指标）；
+  但并发 16 以上会触发上游 workspace 并发限制（错误文本 `current limit: 20`，见下）。
+- **渗透测试 01 解出**（12:29:32 平台 correct=true，solver 启动后约 5.5 分钟），并即时释放环境换题。
+- `env_start_by_solver=0`、`spawn_blocked=0`、无 BrokenPipe/unexpected error；Dispatcher 按网关指标分配
+  solver（先降到 9 对齐 9 条 Intent，再随空闲资源逐步加到 20+）；reason 多 Intent 生效（综合渗透02、密码分析01、
+  逆向工程01、漏洞利用01 各 4–5 条 Intent）；Dispatcher 依据粘性保留有进展的 3 个环境。
+- 图进展：多个题在 bootstrap Fact 里给出真实可利用结论（综合渗透02 已通过 Langflow CVE-2025-3248 在靶机内执行
+  命令并摸清内网；渗透测试02 拿到合法签名并定位 SQL 字段注入面；漏洞挖掘02 逆出 ExportServlet 写文件链；
+  漏洞利用02 逆向 SVME VM 并定位边界检查缺失；密码分析01 从已知明文恢复部分 lightsocks 替换表）。
+
+### OBS-ctr4-01（高）solver 通过 /proc/1/environ 读取 runner 的 ARENA_SOLVER_TOKEN 与平台地址
+
+- 证据：`渗透测试 02` f001、`综合渗透 02` f001 明确写“从 /proc/1/environ 读取 ARENA_SOLVER_API_BASE/TOKEN，
+  绕过默认坏掉的 socks5 代理直连 platform 调用 POST /challenges/start”。容器内验证 sudo/id=root，`/proc/1/environ`
+  可读且含 `ARENA_SOLVER_TOKEN`。
+- 根因：runner 与 solver 同 uid=root，进程环境变量对同容器内所有进程可读（`/proc/<pid>/environ` 权限 loosened 到
+  root）；之前的环境白名单只限制了 spawn 给 solver 的 env，没保护 runner 自身环境。
+- 修复方向：runner 启动后把平台 token/敏感环境变量从自身 environ 移除（保存到内存/私有 fd），或 solver 以非 root
+  uid 运行并限制 `/proc/1/environ` 读取；验证 solver 无法读到 token。
+- 测试：容器内验证 `tr '\0' '\n' < /proc/1/environ` 不含 token；单测验证 runner 清理 env。
+
+### OBS-ctr4-02（高）reason 任务几乎全部超时/被限流
+
+- 证据：ctr-4 lane 日志 10 次 reason 任务中 9 次 `action=None error=timeout`，仅 1 次 `action=declare` 成功；
+  bootstrap 13 次全部成功 conclude。模型错误统计：21 次 `model gateway unreachable: timed out`、16 次
+  `rate_limit_error ... current limit: 20`、11 次 `Rate limit exceeded`。
+- 根因：reason 需读整张图并推理，180s 超时 + 20 并发下排队/限流，且图快照全量输入（10 题 Fact 共约 19KB 字符）。
+- 修复方向：精简 reason 的图输入（摘要/最新 Fact 而非全量）；reason 单独优先通道/更长超时；自适应并发；
+  bootstrap/explore 途中即可 declare_intents 让其他 solver 有活干（见 OBS-ctr4-04）。
+
+### OBS-ctr4-03（中）上游并发限制是动态属性，不应写死
+
+- 证据：上游 429 响应文本 `Your workspace has reached the concurrency limit for this model (current limit: 20)`；
+  当前配置固定 `ARENA_MODEL_MAX_CONCURRENCY=16`，而调度已把 solver 加到 22，会触发 429 重试。
+- 用户要求：不能写死“并发=20”，要由参赛智能体自己得出。
+- 修复方向：模型网关实现自适应并发（AIMD：连续成功逐步加、遇 429/限流减半退避），环境变量只给硬上限/初始值；
+  把当前有效并发、在途、排队、限流次数作为指标展示给 Dispatcher；解析上游错误文本中的 limit 只作为软参考，
+  不硬编码；补自适应并发单测。
+
+### OBS-ctr4-04（中）bootstrap/explore 应能边分析边产生新 Intent
+
+- 用户要求：不要求 bootstrap 变快；而是允许它在分析过程中就产出新的 Intent，不必等到结束（conclude_fact）。
+- 修复方向：将 `declare_intent` / `declare_intents` 变为 bootstrap/explore 任务中可随时调用的普通工具（不影响
+  最终收尾工具 conclude_fact/release_intent）；提示词要求发现独立子问题时立即 declare_intents，让空闲 solver
+  立即认领；补测试（bootstrap 中途 declare 后其他 worker 可认领；仍必须 conclude_fact 收尾）。
+
+### OBS-ctr4-05（中）镜像工具缺口（实测）
+
+- 缺失：z3、sympy、numpy/scipy、pycryptodome（日志 `No module named 'Crypto'`）、scapy（`No module named
+  'scapy'`）、bs4/lxml、jq、sqlite3 CLI、john/hashcat、fcrackzip、ropper/checksec/one_gadget、php/mysql 客户端、
+  go/rustc/cargo、clang、docker/podman。已有：gdb/radare2/objdump/readelf/nm/strings/python3/java/javac/jar/
+  tshark/tcpdump/nmap/sqlmap/node、pwntools/capstone/unicorn/cryptography/requests/elftools/yaml。
+- 修复方向：镜像预装常用 CTF 分析依赖（至少 z3-solver、sympy、pycryptodome、scapy、beautifulsoup4、jq、
+  sqlite3、hashcat/john、fcrackzip、ropper/checksec、php-cli/mariadb-client），避免运行期联网安装失败/耗时。
+
+### OBS-ctr4-06（低）环境粘性仍只覆盖 working Intent
+
+- 证据：ctr-3 10:21 旧环境题处于 bootstrap/reason（无 working Intent）被轮换。ctr-4 期间 3 个环境保持稳定。
+- 修复方向：将 reason 租约持有/最近 Fact 更新也视为活跃，避免解题中途被换走。
+
