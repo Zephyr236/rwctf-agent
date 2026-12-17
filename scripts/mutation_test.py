@@ -31,21 +31,75 @@ COMPARE_SWAPS: dict[type[ast.cmpop], type[ast.cmpop]] = {
 TARGETS: dict[str, list[str]] = {
     "arena/config.py": ["tests/test_config.py"],
     "arena/resources.py": ["tests/test_resources.py"],
-    "arena/platform/base.py": ["tests/test_platform.py"],
+    "arena/platform/base.py": [
+        "tests/test_platform.py::test_list_challenges_parsing",
+        "tests/test_platform.py::test_files_and_download",
+        "tests/test_platform.py::test_models_validation_and_edge_cases",
+        "tests/test_platform.py::test_unexpected_payloads",
+    ],
     "arena/platform/access.py": ["tests/test_platform.py::test_access_helpers"],
-    "arena/graph/export.py": [
-        "tests/test_graph_store.py::test_export_dict_and_yaml",
-        "tests/test_coverage_extra.py::test_yaml_export_edge_shapes",
-    ],
+    "arena/graph/export.py": ["tests/test_graph_store.py::test_export_dict_and_yaml"],
     "arena/graph/client.py": ["tests/test_graph_http.py"],
-    "arena/graph/store.py": ["tests/test_graph_store.py"],
-    "arena/dispatcher/llm.py": [
-        "tests/test_dispatcher.py::test_parse_allocation_valid_and_clamping",
-        "tests/test_dispatcher.py::test_parse_allocation_types_and_fallbacks",
-        "tests/test_dispatcher.py::test_decide_with_stub_model",
-        "tests/test_dispatcher.py::test_dispatcher_tick_valid_and_persist",
+    "arena/graph/store.py": [
+        "tests/test_graph_store.py::test_create_project_initial_state",
+        "tests/test_graph_store.py::test_intent_validation_and_bootstrap_uniqueness",
+        "tests/test_graph_store.py::test_claim_heartbeat_release_and_timeout",
+        "tests/test_graph_store.py::test_persistence_across_restart",
+        "tests/test_graph_store.py::test_store_creates_parent_directory",
+        "tests/test_graph_store.py::test_concurrent_claims_only_one_wins",
+        "tests/test_graph_store.py::test_graph_store_secures_file_db_permissions",
     ],
-    "arena/dispatcher/state.py": ["tests/test_dispatcher.py::test_render_state_contains_sections"],
+    "arena/dispatcher/contracts.py": ["tests/test_contracts_prompting.py"],
+    "arena/dispatcher/output_parser.py": [
+        "tests/test_contracts_prompting.py::test_extract_json_object_variants",
+        "tests/test_contracts_prompting.py::test_parse_json_output_delegates",
+        "tests/test_coverage_misc.py::test_output_parser_extra_paths",
+    ],
+    "arena/dispatcher/scheduler/worker_select.py": [
+        "tests/test_dispatcher_scheduler.py::test_worker_selection_health_and_rejection_windows"
+    ],
+    "arena/dispatcher/tasks/bootstrap.py": [
+        "tests/test_tasks_branches.py::test_bootstrap_healthcheck_branches",
+        "tests/test_tasks_branches.py::test_bootstrap_run_phase_lease_cancel_fail_and_crash",
+        "tests/test_tasks_branches.py::test_bootstrap_conclude_fallback_branches",
+        "tests/test_tasks_branches.py::test_write_bootstrap_complete_result_branches",
+        "tests/test_dispatcher_tasks.py::test_bootstrap_dispatch_completes_project",
+        "tests/test_dispatcher_tasks.py::test_bootstrap_timeout_and_parse_failure_use_conclude_fallback",
+        "tests/test_dispatcher_tasks.py::test_bootstrap_failure_paths_release_intent",
+    ],
+    "arena/dispatcher/tasks/explore.py": [
+        "tests/test_tasks_branches.py::test_explore_branches",
+        "tests/test_tasks_branches.py::test_explore_conclude_branches",
+        "tests/test_dispatcher_tasks.py::test_explore_dispatch_success_and_reason_order",
+        "tests/test_dispatcher_tasks.py::test_explore_timeout_and_parse_failure_use_conclude_fallback",
+        "tests/test_dispatcher_tasks.py::test_explore_failure_paths_release_intent",
+    ],
+    "arena/dispatcher/tasks/reason.py": ["tests/test_tasks_branches.py::test_reason_branches"],
+    "arena/dispatcher/tasks/common.py": [
+        "tests/test_tasks_branches.py",
+        "tests/test_dispatcher_scheduler.py::test_common_helpers_and_health_module",
+        "tests/test_coverage_misc.py::test_common_helpers_errors",
+    ],
+    "arena/dispatcher/runtime/workspace.py": [
+        "tests/test_runtime.py::test_workspace_dirs_env_and_file_writes",
+        "tests/test_runtime.py::test_workspace_uid_assignment_without_chown",
+        "tests/test_runtime.py::test_workspace_defaults_modes_idempotence_and_symlink_chown",
+        "tests/test_coverage_misc.py::test_workspace_chown_paths_without_privileges",
+    ],
+    "arena/dispatcher/envcontrol.py": ["tests/test_envcontrol.py"],
+    "arena/worker/tools.py": ["tests/test_worker_tools.py"],
+    "arena/worker/agent.py": [
+        "tests/test_worker_agent.py",
+        "tests/test_coverage_misc.py::test_worker_agent_nonstring_content_and_dict_arguments",
+    ],
+    "arena/runner.py": [
+        "tests/test_runner_e2e.py::test_runner_end_to_end_completes_and_reports",
+        "tests/test_runner_e2e.py::test_runner_unconfirmed_platform_hits_deadline_with_hint",
+        "tests/test_runner_e2e.py::test_runner_hosted_profile_artifacts_permissions_and_platform_error",
+        "tests/test_runner_e2e.py::test_brief_goal_worker_env_and_env_hint",
+        "tests/test_runner_e2e.py::test_stage_challenges_downloads_nested_multiple_files",
+        "tests/test_coverage_misc.py::test_runner_helper_edges",
+    ],
 }
 
 
@@ -160,6 +214,16 @@ def _copy_workspace(root: Path, workspace: Path) -> None:
         shutil.copy2(root / name, workspace / name)
 
 
+def _clear_module_bytecode(workspace: Path, module: str) -> None:
+    """Drop the mutated module's cached bytecode so same-mtime/size mutants are not masked."""
+    target = workspace / module
+    cache_dir = target.parent / "__pycache__"
+    if not cache_dir.is_dir():
+        return
+    for cached in cache_dir.glob(f"{target.stem}.*.pyc"):
+        cached.unlink(missing_ok=True)
+
+
 def run_mutation_testing(
     root: Path,
     *,
@@ -184,6 +248,7 @@ def run_mutation_testing(
             for mutant in mutants:
                 target_path = workspace / module
                 target_path.write_text(mutant.source, encoding="utf-8")
+                _clear_module_bytecode(workspace, module)
                 try:
                     result = subprocess.run(
                         [sys.executable, "-m", "pytest", "-q", "-x", *test_targets],

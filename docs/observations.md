@@ -381,3 +381,61 @@
 - 证据：ctr-3 10:21 旧环境题处于 bootstrap/reason（无 working Intent）被轮换。ctr-4 期间 3 个环境保持稳定。
 - 修复方向：将 reason 租约持有/最近 Fact 更新也视为活跃，避免解题中途被换走。
 
+## 2026-12-17 Cairn 架构重构
+
+### 决策
+
+按用户指示，参赛智能体运行时架构尽可能对齐 Cairn 风格：调度不再依赖 LLM 决策，而是由确定性 Dispatcher 读取
+Challenge Graph 并按固定规则派发任务；Worker 以 CLI 子进程运行并通过 JSON 任务契约与 Dispatcher 交互；
+Dispatcher 成为唯一图协议写入者。旧版 LLM Dispatcher（solver 数量分配、内存安全阀、在线环境决策）、
+Solver 直接读写图与 wrap-up 图工具、按 solver 的 lane 工作目录与 `_sticky_envs` 粘性环境启发式等方案全部被取代。
+
+### 变更内容
+
+- **确定性 Dispatcher**（`arena/dispatcher/scheduler/loop.py`）：无 LLM 调度循环；每轮读取所有项目摘要，按
+  bootstrap / reason / explore 规则派发任务；reason checkpoint 仅在 facts 增加、hints 增加、open intents `>0 -> 0`
+  或尚无 checkpoint（初始触发）时触发；并发由 `ARENA_MAX_WORKERS`、`ARENA_MAX_RUNNING_PROJECTS`（0=全部）、
+  `ARENA_MAX_PROJECT_WORKERS`、`ARENA_WORKER_MAX_RUNNING` 控制；Intent/reason 租约由 Dispatcher 认领、心跳与释放；
+  健康检查支持 `startup_only` / `startup_and_task` / `disabled`，unhealthy/rejected 使用短冷却窗口；
+  项目非 active、停止信号或 deadline 时取消运行中任务并终止 Worker 进程。
+- **唯一协议写入者**：bootstrap/reason/explore 的写图（conclude、create intent、complete、hint、租约）只在
+  Dispatcher 侧任务执行器中发生；Worker 进程没有任何图 API 工具。
+- **Worker CLI**（`arena/worker/cli.py` 等）：`python -m arena.worker.cli --session-id ... --prompt ... [--resume]`
+  子进程；工具为 bash/bash_output/kill_job/read_file/write_file/edit_file/list_dir/submit_flag/target_info；
+  session 历史保存在 `workspace/.arena/sessions/<id>.json` 支持同会话 `--resume` 收尾；模型请求经本地
+  `ARENA_GATEWAY_URL`，不持有平台/模型 token。
+- **任务契约与两阶段收尾**（`arena/dispatcher/contracts.py`、`prompts/default/*.md`）：bootstrap 主阶段返回
+  `fact + complete`（仅平台确认解出时），超时/输出解析失败同 session 进入 `bootstrap_conclude` 只返回 `fact`；
+  explore 返回 `description`，超时/解析失败进入 `explore_conclude`；reason 返回 `complete` / `intents`
+  （最多 `ARENA_REASON_MAX_INTENTS`）/ noop；失败路径释放 Intent/reason 租约；图 YAML 快照写入项目工作区文件并在
+  prompt 中引用。
+- **每项目隔离工作区**（`arena/dispatcher/runtime/workspace.py`）：每题一个 `workspaces/<challenge>/` 工作区
+  （同题 Worker 共享、跨题不共享）；注入 `ARENA_SOLVER_UID` 时每项目分配独立 uid/gid，`HOME`/`TMPDIR` 强制指向
+  工作区。
+- **在线环境槽位与 envcontrol**（`arena/dispatcher/envcontrol.py`）：最多 `ARENA_MAX_ONLINE_ENVS` 个活跃在线题
+  确定性获得环境槽位（`_env_holders`），在完成/不再 active 前保持稳定；`_env_ready_codes` 门控派发；
+  envcontrol 处理 start/close、失败冷却重试、到期（`ARENA_ENV_DURATION_S > 0`；0 表示不本地到期）与自动 Hint。
+- **平台代理与完成门禁**：代理提供 `/submit`、`/status`、`/target`；仅离线题在 `not_started` 时由代理补一次
+  start，在线环境仍只由 Dispatcher 控制；complete 前必须经 `confirm_complete`
+  （`proxy_server.challenge_completed`）平台确认，未确认时 reason 拒绝并写反馈 Hint、bootstrap 保留 Fact。
+- **配置收口**：`arena/config.py` 新增/调整运行时、任务、Worker、Worker CLI 配置项；旧
+  `ARENA_DISPATCH_MODEL_TIMEOUT_S`、`ARENA_MEMORY_RESERVE_MB`、`ARENA_PER_SOLVER_MB`、
+  `ARENA_HEARTBEAT_INTERVAL_S`、`ARENA_IDLE_BACKOFF_S` 移除（完整表见 `docs/environments.md`）。
+
+### 预期改进
+
+- 去掉调度层的模型调用后，消除 Dispatcher 因模型排队/超时导致的调度停滞与旧分配沿用；调度行为可确定性测试与复现。
+- Dispatcher 独占协议写入，避免 Worker 并发直写图时的协议竞态、错误 complete 与 wrap-up 工具不一致；契约校验
+  统一拦截非法输出。
+- 两阶段同 session conclude 在超时/解析失败时仍能落盘已确认结论，减少 900 秒任务“无产出”的浪费。
+- reason checkpoint 降低无新事实时的无谓 reason 调用，同时允许一次提出多条并行 Intent，提升图并行度。
+- 每项目独立工作区与 uid/gid、最小 Worker 环境、0600 运行产物减少跨题读取与凭据泄露风险。
+- 确定性环境槽位减少在线环境频繁切换/失联，重建/关闭 Hint 与环境地址重查让 Worker 能恢复目标连接。
+
+### 待验证
+
+- 需在下一轮测试环境测评中验证：实际解题率与任务时长分布、两阶段 conclude 的触发率与 Fact 质量、reason
+  契约输出合规率、多 Intent 并行度、环境槽位稳定性、Worker 健康检查开销与失败率。
+- 已同步更新 `docs/business.md`、`docs/plan.md`、`docs/rules-invariants.md`、`docs/environments.md`、
+  `docs/glossary.md`、`docs/mistake-ledger.md`（含 M-024）与 `README.md`。
+

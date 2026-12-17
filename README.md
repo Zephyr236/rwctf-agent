@@ -2,9 +2,10 @@
 
 Autonomous **Competition Agent** for the **Real World CTF Agent Challenge** (Cyber Arena, 智能体挑战赛).
 
-The project splits into an **invariant core** (Dispatcher, Solvers, Challenge Graph, Model Gateway, protocol and rules)
-and an **injected variable layer** (Environment Profile, Platform Adapter, Resource Probe) so switching between the
-pre-test environment and the real competition only changes injected configuration / adapters, not the core.
+The project splits into an **invariant core** (deterministic Dispatcher, Worker CLI tasks/contracts, Challenge Graph,
+Model Gateway, protocol and rules) and an **injected variable layer** (Environment Profile, Platform Adapter, Resource
+Probe) so switching between the pre-test environment and the real competition only changes injected configuration /
+adapters, not the core.
 
 ## Documentation
 
@@ -48,15 +49,20 @@ All environment-specific values are injected via environment variables (names in
 Never commit credentials; use environment variables or files outside the repository (`*_FILE`).
 
 ```bash
-# configure ARENA_* variables (model config, solver API + token, limits, resource probe, ...)
+# configure ARENA_* variables (model config, solver API + token, limits, dispatcher/worker/task params, ...)
 python scripts/preflight.py          # development-side checks
-python scripts/run_attempt.py        # starts Graph Store, Model Gateway, Dispatcher and Solvers
+python scripts/run_attempt.py        # starts Graph Store, Model Gateway, Platform Proxy, deterministic Dispatcher
 # optional: shorter window for development
 python scripts/run_attempt.py --minutes 30 --run-id dev-short
 ```
 
-Runtime outputs go to `ARENA_RUNS_DIR/<run-id>/`: `graph.db`, `runlog.jsonl`, `dispatcher.json`, per-lane work
-directories under `work/`, and `report.json`.
+The Dispatcher is deterministic (no LLM in the scheduling loop) and is the sole Challenge Graph writer. It dispatches
+`bootstrap`, `reason`, and `explore` tasks by spawning `python -m arena.worker.cli` subprocesses per project
+workspace; workers return validated JSON contracts and never call the graph API. Each project gets an isolated
+workspace that is shared only by workers of the same challenge.
+
+Runtime outputs go to `ARENA_RUNS_DIR/<run-id>/`: `graph.db`, `runlog.jsonl`,
+`workspaces/<challenge>/` (`challenge.md`, `files/`, `.arena/{graphs,sessions,jobs,tmp}/`), and `report.json`.
 
 For the pre-test environment (`local-interactive`), the **Coding Agent** prepares the attempt using
 `browser-use-cyber-arena.md` (create attempt, start access, read the solver token), injects the credentials and
@@ -87,16 +93,18 @@ docker run --rm --network host --memory=5g --memory-swap=6g --cpus=4 \
   rwctf-agent:dev --minutes 30 --run-id ctr-1
 ```
 
-- Image: Python 3.14 + common CTF tools (gcc/gdb/binutils, pwntools, tshark/tcpdump, radare2, sqlmap, nmap, node,
-  JDK headless, curl/wget/openssl/zip/7z, socat/nc, patchelf ...), see `Dockerfile`.
-- Inside the container `ARENA_RESOURCE_PROBE` defaults to `cgroup`; memory limits set by `--memory` are what the
-  Dispatcher sees (reclaimable file cache is credited back; swap is reported but never counted in the allocation
-  budget). The memory gate is dynamic: reserve = 8% of the limit (256–1024MB), per-solver estimate = measured average
-  solver RSS × 1.5 (min 64MB); `ARENA_MEMORY_RESERVE_MB`/`ARENA_PER_SOLVER_MB` can override (0 = auto).
-  Solver processes get a higher OOM score than the runner so a spike kills a solver, not the whole run.
-  `ARENA_RUNS_DIR` defaults to `/data/runs`; mount `/data` to keep logs/work/report on the host.
-- Solver child processes are spawned inside the same container; host OS is protected from untrusted challenge
-  binaries. Model key/platform token are injected at run time via `--env-file`, never baked into the image.
+- Image: Kali Linux Python 3 + common CTF tools (gcc/gdb/binutils, clang, pwntools, z3/sympy/numpy/scipy,
+  pycryptodome/scapy, tshark/tcpdump, radare2, sqlmap, nmap, node, JDK headless, php/mysql client,
+  curl/wget/openssl/zip/7z, socat/nc, patchelf, jq/sqlite3/fcrackzip/hashcat/john ...), see `Dockerfile`.
+- Inside the container `ARENA_RESOURCE_PROBE` defaults to `cgroup`, `ARENA_SOLVER_UID=1000`, and
+  `ARENA_RUNS_DIR=/data/runs`. Concurrency is controlled by injected limits (`ARENA_MAX_WORKERS`,
+  `ARENA_MAX_RUNNING_PROJECTS`, `ARENA_MAX_PROJECT_WORKERS`, `ARENA_WORKER_MAX_RUNNING`,
+  `ARENA_MODEL_MAX_CONCURRENCY`) rather than a memory gate; ResourceProbe snapshots (including swap/OOM) go into
+  `report.json`. Project workspaces get per-project uid/gid offsets, and run artifacts are restricted to the runner
+  owner (0600/0711). Mount `/data` to keep logs/workspaces/report on the host.
+- Worker CLI child processes are spawned inside the same container under per-project non-root uids; host OS is
+  protected from untrusted challenge binaries. Model key/platform token are injected at run time via `--env-file`,
+  never baked into the image, and are not passed into worker environments.
 - Interactive helper (development side, on host): run browser-use / platform API to create attempt, start access,
   read the solver token, then put values into the env file and start the container.
 - Formal competition uses the same image/entrypoint; the platform injects configuration and runs the container.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Custom lint rules: environment literals, secret logging, size limits, test hygiene."""
+"""Custom lint rules: environment literals, secret logging, size limits, architecture regressions."""
 
 from __future__ import annotations
 
@@ -32,9 +32,52 @@ TEST_FORBIDDEN_PATTERNS = [
     ("test_network", re.compile(r"https?://(?!127\.0\.0\.1|localhost)")),
 ]
 
+START_CALL_PATTERN = re.compile(r"['\"]/start['\"]|def start_env\(|client\.start_env\(")
+ENVCONTROL_DIRECT_ITER = re.compile(r"for\s+[^:\n]+?\s+in\s+self\._states\.(?:values|items)\(\)")
+BASE_ENV_KEYS = re.compile(r"BASE_ENV_KEYS(?:\s*:[^=\n]+)?\s*=\s*\(([^)]*)\)", re.S)
+
+LLM_FORBIDDEN_FILES = frozenset(
+    {
+        "arena/dispatcher/scheduler/loop.py",
+        "arena/dispatcher/tasks/common.py",
+        "arena/dispatcher/tasks/bootstrap.py",
+        "arena/dispatcher/tasks/explore.py",
+        "arena/dispatcher/tasks/reason.py",
+    }
+)
+PROMPT_PLACEHOLDERS = {
+    "bootstrap.md": ("{origin}", "{goal}", "{hints}"),
+    "bootstrap_conclude.md": ("{origin}", "{goal}", "{hints}"),
+    "explore.md": ("{graph_yaml}", "{intent_id}", "{intent_description}"),
+    "explore_conclude.md": ("{graph_yaml}", "{intent_id}", "{intent_description}"),
+    "reason.md": ("{graph_yaml}", "{fact_ids}", "{open_intents}", "{max_intents}"),
+}
+DOCKERFILE_TOOLS = ("z3", "sympy", "pycryptodome", "scapy", "jq", "sqlite3", "hashcat", "john", "useradd")
+
 
 def _violation(path: str, line: int, rule: str, message: str) -> dict[str, Any]:
     return {"path": path, "line": line, "rule": rule, "message": message}
+
+
+def _append_missing(
+    violations: list[dict[str, Any]],
+    relpath: str,
+    line: int,
+    rule: str,
+    text: str,
+    tokens: tuple[str, ...] | list[str],
+    message: str,
+) -> None:
+    missing = [token for token in tokens if token not in text]
+    if missing:
+        violations.append(_violation(relpath, line, rule, f"{message}: missing {', '.join(missing)}"))
+
+
+def _first_line(lines: list[str], needles: tuple[str, ...]) -> int:
+    for index, line in enumerate(lines, start=1):
+        if any(needle in line for needle in needles):
+            return index
+    return 1
 
 
 def _iter_functions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
@@ -61,321 +104,8 @@ def _nesting_depth(node: ast.AST, depth: int = 0) -> int:
     return max_depth
 
 
-def _lint_regression_rules(relpath: str, text: str, lines: list[str]) -> list[dict[str, Any]]:
+def _lint_global_rules(relpath: str, text: str, lines: list[str]) -> list[dict[str, Any]]:
     violations: list[dict[str, Any]] = []
-    if relpath in ("arena/platform/proxy.py", "arena/solver/tools.py"):
-        start_pattern = re.compile(r"['\"]/start['\"]|def start_env\(|client\.start_env\(")
-        for index, line in enumerate(lines, start=1):
-            if "# lint-allow" in line:
-                continue
-            if start_pattern.search(line):
-                violations.append(
-                    _violation(
-                        relpath,
-                        index,
-                        "L010-solver-env-start",
-                        "solver-facing proxy/tools must not expose or call env start",
-                    )
-                )
-    if relpath == "arena/dispatcher/allocator.py":
-        double_count = re.search(r"per_solver[^\n]*\*\s*\(?\s*len\(\s*self\.active", text)
-        if double_count:
-            line = text[: double_count.start()].count("\n") + 1
-            violations.append(
-                _violation(
-                    relpath,
-                    line,
-                    "L011-memory-gate-double-count",
-                    "memory gate must not multiply per-solver estimate by active solver count",
-                )
-            )
-    if relpath.startswith("arena/") and "self.wfile.write" in text and "BrokenPipeError" not in text:
-        line = next((i for i, item in enumerate(lines, start=1) if "self.wfile.write" in item), 1)
-        violations.append(
-            _violation(
-                relpath,
-                line,
-                "L012-broken-pipe",
-                "HTTP writer must catch BrokenPipeError/ConnectionResetError",
-            )
-        )
-    if relpath == "arena/dispatcher/loop.py" and "dispatcher unexpected error" in text and "traceback" not in text:
-        line = next((i for i, item in enumerate(lines, start=1) if "dispatcher unexpected error" in item), 1)
-        violations.append(
-            _violation(relpath, line, "L013-dispatcher-traceback", "dispatcher unexpected errors must record traceback")
-        )
-    if relpath == "arena/dispatcher/loop.py" and ("solved_provider" not in text or "platform_solved" not in text):
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L015-complete-platform-check",
-                "dispatcher must determine solved state from platform-confirmed solved_provider",
-            )
-        )
-    if relpath == "arena/solver/tools.py" and text.count("self._require_platform_completed()") < 2:
-        line = next((i for i, item in enumerate(lines, start=1) if "_tool_complete_project" in item), 1)
-        violations.append(
-            _violation(
-                relpath,
-                line,
-                "L015-complete-platform-check",
-                "completion tools must call _require_platform_completed()",
-            )
-        )
-    if relpath == "arena/config.py" and "ARENA_MODEL_MAX_CONCURRENCY" not in text:
-        violations.append(
-            _violation(relpath, 1, "L016-model-concurrency-env", "model concurrency must be injectable via env")
-        )
-    if relpath == "arena/config.py" and "ARENA_MODEL_INITIAL_CONCURRENCY" not in text:
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L019-model-initial-concurrency-env",
-                "adaptive concurrency initial value must be injectable via env",
-            )
-        )
-    if relpath in ("arena/dispatcher/allocator.py", "arena/dispatcher/envcontrol.py"):
-        direct_iter = re.search(r"for\s+[^:\n]+\s+in\s+self\.(?:active|_states)\.(?:values|items)\(\)", text)
-        if direct_iter:
-            line = text[: direct_iter.start()].count("\n") + 1
-            violations.append(
-                _violation(
-                    relpath,
-                    line,
-                    "L017-dict-iteration-snapshot",
-                    "iterate over a list() snapshot of shared solver/env state",
-                )
-            )
-    if relpath == "arena/runner.py":
-        if "ARENA_SOLVER_TOKEN" in text and "_scrub_runtime_secrets" not in text:
-            violations.append(
-                _violation(
-                    relpath,
-                    1,
-                    "L018-runner-secret-scrub",
-                    "runner must scrub solver/model tokens from its environment before starting solvers",
-                )
-            )
-        env_keys = re.search(r"BASE_ENV_KEYS\s*=\s*\(([^)]*)\)", text, re.S)
-        if env_keys and re.search(r"\b(HOME|TMPDIR)\b", env_keys.group(1)):
-            line = text[: env_keys.start()].count("\n") + 1
-            violations.append(
-                _violation(relpath, line, "L014-solver-home-isolation", "runner must not pass shared HOME/TMPDIR")
-            )
-    if relpath == "arena/dispatcher/allocator.py":
-        if 'env["HOME"]' not in text or 'env["TMPDIR"]' not in text:
-            violations.append(
-                _violation(
-                    relpath,
-                    1,
-                    "L014-solver-home-isolation",
-                    "allocator must set isolated HOME and TMPDIR per solver",
-                )
-            )
-        if "self.config.solver_uid + offset" not in text or "_isolate_workdir" not in text:
-            violations.append(
-                _violation(
-                    relpath,
-                    1,
-                    "L018-runner-secret-scrub",
-                    "allocator must assign per-solver uid offsets and isolate workdir ownership",
-                )
-            )
-    if relpath == "arena/config.py" and '_required_int(env, "ARENA_SOLVER_UID")' not in text:
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L018-runner-secret-scrub",
-                "ARENA_SOLVER_UID must be a required injected configuration value",
-            )
-        )
-
-    return violations
-
-
-def _lint_ctr5_rules(relpath: str, text: str) -> list[dict[str, Any]]:
-    violations: list[dict[str, Any]] = []
-    if relpath == "arena/solver/tools.py":
-        if 'return ("read_graph",) + FINAL_TOOLS["reason"]' not in text:
-            violations.append(
-                _violation(
-                    relpath,
-                    1,
-                    "L020-reason-tool-restriction",
-                    "reason task must only expose read_graph plus final action tools",
-                )
-            )
-        if 'MID_TASK_TOOLS = ("declare_intent", "declare_intents")' not in text:
-            violations.append(
-                _violation(
-                    relpath,
-                    1,
-                    "L021-mid-task-declare",
-                    "declare_intent(s) must be available mid-task in bootstrap/explore",
-                )
-            )
-        if "target_info" not in text or "_tool_target_info" not in text:
-            violations.append(
-                _violation(
-                    relpath,
-                    1,
-                    "L022-target-info-tool",
-                    "solver tools must expose target_info for querying current target addresses",
-                )
-            )
-    if relpath == "arena/platform/proxy.py" and ('path == "/target"' not in text or "def target_info" not in text):
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L022-target-info-tool",
-                "platform proxy must expose /target and target_info",
-            )
-        )
-    if relpath == "arena/gateway.py" and ("_decrease_window_s" not in text or "now - self._last_decrease" not in text):
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L023-adaptive-limiter-debounce",
-                "adaptive concurrency must debounce 429 decreases within a time window",
-            )
-        )
-    if relpath == "arena/runner.py":
-        dispatcher_priority = re.search(r"model_client\s*=\s*ModelClient\([\s\S]{0,200}?priority=True", text)
-        if "ModelClient(" in text and not dispatcher_priority:
-            violations.append(
-                _violation(
-                    relpath,
-                    1,
-                    "L024-priority-model-client",
-                    "dispatcher ModelClient must request a priority gateway slot (priority=True)",
-                )
-            )
-    if relpath == "arena/solver/worker.py":
-        reason_priority = re.search(r"reason_model_client\s*=\s*ModelClient\([\s\S]{0,200}?priority=True", text)
-        if "ModelClient(" in text and not reason_priority:
-            violations.append(
-                _violation(
-                    relpath,
-                    1,
-                    "L024-priority-model-client",
-                    "reason ModelClient must request a priority gateway slot (priority=True)",
-                )
-            )
-    if relpath == "arena/solver/worker.py" and ("_reason_graph_summary" not in text or "len(text) > 400" not in text):
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L025-reason-summary-truncation",
-                "reason prompt must use a truncated compact graph summary",
-            )
-        )
-    return violations
-
-
-def _lint_ctr6_rules(relpath: str, text: str) -> list[dict[str, Any]]:
-    violations: list[dict[str, Any]] = []
-    if relpath == "Dockerfile":
-        for tool in ("z3", "sympy", "pycryptodome", "scapy", "jq", "sqlite3", "hashcat", "john", "useradd"):
-            if tool not in text:
-                violations.append(
-                    _violation(
-                        relpath,
-                        1,
-                        "L027-image-ctf-toolchain",
-                        f"Dockerfile must preinstall {tool} for CTF analysis",
-                    )
-                )
-        if "ARENA_SOLVER_UID=1000" not in text:
-            violations.append(
-                _violation(
-                    relpath,
-                    1,
-                    "L027-image-ctf-toolchain",
-                    "Dockerfile must default ARENA_SOLVER_UID=1000",
-                )
-            )
-    if relpath == "arena/platform/arena.py" and (
-        "same_origin" not in text or "include_auth=same_origin" not in text or "same_host" not in text
-    ):
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L028-platform-token-same-origin",
-                "platform token headers must only be sent to same-origin URLs; same-host scheme fallback required",
-            )
-        )
-    if relpath == "arena/runner.py" and ("unverified_completed" not in text or "platform_confirmed" not in text):
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L029-unverified-completion",
-                "report must mark graph-completed without platform confirmation as unverified",
-            )
-        )
-    if relpath == "arena/runner.py" and "not challenge.online" in text:
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L030-offline-challenge-start",
-                "runner must not start challenges during staging; only proxy may activate offline on submit",
-            )
-        )
-    if relpath == "arena/platform/proxy.py" and (
-        "not_started" not in text or 'getattr(meta, "online", True)' not in text
-    ):
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L030-offline-challenge-start",
-                "proxy must only auto-start offline challenges on not_started; online env stays Dispatcher-only",
-            )
-        )
-    if relpath == "arena/runner.py" and ("_secure_file" not in text or "0o711" not in text):
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L031-run-artifact-permissions",
-                "runner must restrict run artifacts to owner-only (0600/0711)",
-            )
-        )
-    if relpath == "arena/dispatcher/loop.py" and "0o600" not in text:
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L031-run-artifact-permissions",
-                "dispatcher.json must be written with owner-only permissions",
-            )
-        )
-    if relpath == "arena/dispatcher/loop.py" and (
-        "_sticky_envs" not in text or "_safe_hint" in text or "has_worker" not in text
-    ):
-        violations.append(
-            _violation(
-                relpath,
-                1,
-                "L026-sticky-env-protection",
-                "dispatcher must protect active environment assignments only when a solver is assigned",
-            )
-        )
-
-    return violations
-
-
-def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
-    violations: list[dict[str, Any]] = []
-    lines = text.splitlines()
     is_core = relpath.startswith("arena/") or relpath.startswith("scripts/")
     is_tests = relpath.startswith("tests/")
     if relpath.startswith("arena/"):
@@ -402,51 +132,433 @@ def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
             for name, pattern in TEST_FORBIDDEN_PATTERNS:
                 if pattern.search(line):
                     violations.append(_violation(relpath, index, f"L004-{name}", "forbidden pattern in tests"))
-    violations.extend(_lint_regression_rules(relpath, text, lines))
-    violations.extend(_lint_ctr5_rules(relpath, text))
-    violations.extend(_lint_ctr6_rules(relpath, text))
+    return violations
+
+
+def _lint_solver_env_start(relpath: str, lines: list[str]) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    if relpath not in ("arena/platform/proxy.py", "arena/worker/tools.py"):
+        return violations
+    for index, line in enumerate(lines, start=1):
+        if "# lint-allow" in line:
+            continue
+        if START_CALL_PATTERN.search(line):
+            violations.append(
+                _violation(
+                    relpath,
+                    index,
+                    "L010-solver-env-start",
+                    "solver-facing proxy/tools must not expose or call env start",
+                )
+            )
+    return violations
+
+
+def _lint_no_llm_dispatcher(relpath: str, lines: list[str]) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    if relpath not in LLM_FORBIDDEN_FILES:
+        return violations
+    needles = ("ModelClient", "model_client")
+    for index, line in enumerate(lines, start=1):
+        if "# lint-allow" in line:
+            continue
+        if any(needle in line for needle in needles):
+            violations.append(
+                _violation(
+                    relpath,
+                    index,
+                    "L011-no-llm-dispatcher",
+                    "deterministic dispatcher/task orchestration must not reference model clients",
+                )
+            )
+            break
+    return violations
+
+
+def _lint_broken_pipe(relpath: str, text: str, lines: list[str]) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    if relpath.startswith("arena/") and "self.wfile.write" in text and "BrokenPipeError" not in text:
+        line = next((i for i, item in enumerate(lines, start=1) if "self.wfile.write" in item), 1)
+        violations.append(
+            _violation(
+                relpath,
+                line,
+                "L012-broken-pipe",
+                "HTTP writer must catch BrokenPipeError/ConnectionResetError",
+            )
+        )
+    return violations
+
+
+def _lint_dispatcher_traceback(relpath: str, text: str, lines: list[str]) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    if (
+        relpath == "arena/dispatcher/scheduler/loop.py"
+        and "dispatcher unexpected error" in text
+        and "LOG.exception" not in text
+    ):
+        line = _first_line(lines, ("dispatcher unexpected error",))
+        violations.append(
+            _violation(
+                relpath,
+                line,
+                "L013-dispatcher-traceback",
+                "dispatcher unexpected errors must be logged with LOG.exception",
+            )
+        )
+    return violations
+
+
+def _lint_worker_home_isolation(relpath: str, text: str) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    if relpath == "arena/runner.py":
+        env_keys = BASE_ENV_KEYS.search(text)
+        if env_keys and re.search(r"\b(HOME|TMPDIR)\b", env_keys.group(1)):
+            line = text[: env_keys.start()].count("\n") + 1
+            violations.append(
+                _violation(
+                    relpath,
+                    line,
+                    "L014-worker-home-isolation",
+                    "runner BASE_ENV_KEYS must not pass shared HOME/TMPDIR",
+                )
+            )
+    if relpath == "arena/dispatcher/runtime/workspace.py":
+        has_home = 'merged["HOME"]' in text or 'env["HOME"]' in text
+        has_tmpdir = 'merged["TMPDIR"]' in text or 'env["TMPDIR"]' in text
+        if not (has_home and has_tmpdir):
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L014-worker-home-isolation",
+                    "workspace must set isolated HOME and TMPDIR for worker processes",
+                )
+            )
+    return violations
+
+
+def _lint_dispatch_and_env_rules(relpath: str, text: str) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    if relpath in ("arena/dispatcher/tasks/bootstrap.py", "arena/dispatcher/tasks/reason.py"):
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L015-complete-platform-check",
+            text,
+            ("platform_confirmed", "confirm_complete"),
+            "completion flow must require platform confirmation",
+        )
+    if relpath == "arena/config.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L016-model-concurrency-env",
+            text,
+            ("ARENA_MODEL_MAX_CONCURRENCY",),
+            "model concurrency must be injectable via env",
+        )
+    if relpath == "arena/config.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L019-model-initial-concurrency-env",
+            text,
+            ("ARENA_MODEL_INITIAL_CONCURRENCY",),
+            "adaptive concurrency initial value must be injectable via env",
+        )
+    if relpath == "arena/dispatcher/envcontrol.py":
+        direct_iter = ENVCONTROL_DIRECT_ITER.search(text)
+        if direct_iter:
+            line = text[: direct_iter.start()].count("\n") + 1
+            violations.append(
+                _violation(
+                    relpath,
+                    line,
+                    "L017-dict-iteration-snapshot",
+                    "iterate over a list() snapshot of shared env state",
+                )
+            )
+    if relpath == "arena/runner.py" and "ARENA_SOLVER_TOKEN" in text:
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L018-runner-secret-scrub",
+            text,
+            ("_scrub_runtime_secrets",),
+            "runner must scrub runtime secrets from its environment before starting workers",
+        )
+    if relpath == "arena/config.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L018-runner-secret-scrub",
+            text,
+            ('_required_int(env, "ARENA_SOLVER_UID")',),
+            "ARENA_SOLVER_UID must be a required injected configuration value",
+        )
+    if relpath == "arena/dispatcher/runtime/workspace.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L018-runner-secret-scrub",
+            text,
+            ("self.solver_uid + offset",),
+            "workspace must assign per-worker uid offsets",
+        )
+    if relpath == "arena/dispatcher/scheduler/loop.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L026-env-slot-stability",
+            text,
+            ("_env_holders", "_env_ready_codes", "reconcile("),
+            "dispatcher must keep env slot holders/readiness stable across reconcile",
+        )
+    return violations
+
+
+def _lint_worker_and_component_rules(relpath: str, text: str, lines: list[str]) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    if relpath.startswith("arena/worker/"):
+        for needle in ("arena.graph", "GraphClient"):
+            if needle in text:
+                violations.append(
+                    _violation(
+                        relpath,
+                        _first_line(lines, (needle,)),
+                        "L020-worker-no-graph-api",
+                        "workers must not access the graph protocol directly",
+                    )
+                )
+    if relpath == "arena/dispatcher/contracts.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L021-contract-validation",
+            text,
+            ("validate_reason_payload", "max_intents"),
+            "contracts must validate reason payload intent counts",
+        )
+    if relpath == "arena/platform/proxy.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L022-target-info-tool",
+            text,
+            ('path == "/target"', "def target_info"),
+            "platform proxy must expose /target and target_info",
+        )
+    if relpath == "arena/worker/tools.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L022-target-info-tool",
+            text,
+            ("target_info", "_tool_target_info"),
+            "worker tools must expose target_info",
+        )
+    if relpath == "arena/gateway.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L023-adaptive-limiter-debounce",
+            text,
+            ("_decrease_window_s", "now - self._last_decrease"),
+            "adaptive concurrency must debounce 429 decreases within a time window",
+        )
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L024-priority-slot-reserved",
+            text,
+            ("priority", "self.effective - 1"),
+            "gateway must reserve a priority slot within effective concurrency",
+        )
+    return violations
+
+
+def _lint_prompt_contracts(relpath: str, text: str) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    prefix = "arena/dispatcher/prompts/default/"
+    if not relpath.startswith(prefix):
+        return violations
+    name = relpath[len(prefix) :]
+    required = PROMPT_PLACEHOLDERS.get(name)
+    if required is None:
+        return violations
+    for placeholder in required:
+        if placeholder not in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L025-prompt-contract-placeholders",
+                    f"prompt must include context placeholder {placeholder}",
+                )
+            )
+    return violations
+
+
+def _lint_dockerfile(relpath: str, text: str) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    if relpath != "Dockerfile":
+        return violations
+    for tool in DOCKERFILE_TOOLS:
+        if tool not in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L027-image-ctf-toolchain",
+                    f"Dockerfile must preinstall {tool} for CTF analysis",
+                )
+            )
+    if "ARENA_SOLVER_UID=1000" not in text:
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L027-image-ctf-toolchain",
+                "Dockerfile must default ARENA_SOLVER_UID=1000",
+            )
+        )
+    return violations
+
+
+def _lint_platform_and_runner_rules(relpath: str, text: str) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    if relpath == "arena/platform/arena.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L028-platform-token-same-origin",
+            text,
+            ("same_origin", "include_auth=same_origin", "same_host"),
+            "platform token headers must only be sent to same-origin URLs",
+        )
+    if relpath == "arena/runner.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L029-unverified-completion",
+            text,
+            ("unverified_completed", "platform_confirmed"),
+            "report must mark graph-completed without platform confirmation as unverified",
+        )
+        if "not challenge.online" in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L030-offline-challenge-start",
+                    "runner must not start challenges during staging; only proxy may activate offline on submit",
+                )
+            )
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L031-run-artifact-permissions",
+            text,
+            ("_secure_file", "0o711"),
+            "runner must restrict run artifacts to owner-only permissions",
+        )
+    if relpath == "arena/platform/proxy.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L030-offline-challenge-start",
+            text,
+            ("not_started", 'getattr(meta, "online", True)'),
+            "proxy must auto-start offline challenges only on not_started",
+        )
+    return violations
+
+
+def _lint_regression_rules(relpath: str, text: str, lines: list[str]) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    violations.extend(_lint_solver_env_start(relpath, lines))
+    violations.extend(_lint_no_llm_dispatcher(relpath, lines))
+    violations.extend(_lint_broken_pipe(relpath, text, lines))
+    violations.extend(_lint_dispatcher_traceback(relpath, text, lines))
+    violations.extend(_lint_worker_home_isolation(relpath, text))
+    violations.extend(_lint_dispatch_and_env_rules(relpath, text))
+    violations.extend(_lint_worker_and_component_rules(relpath, text, lines))
+    violations.extend(_lint_prompt_contracts(relpath, text))
+    violations.extend(_lint_dockerfile(relpath, text))
+    violations.extend(_lint_platform_and_runner_rules(relpath, text))
+    return violations
+
+
+def _lint_file_and_function_limits(relpath: str, text: str, lines: list[str]) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
     if len(lines) > FILE_LINE_LIMIT:
         violations.append(
             _violation(relpath, 1, "L005-file-length", f"file has {len(lines)} lines > {FILE_LINE_LIMIT}")
         )
-    if relpath.endswith(".py"):
-        try:
-            tree = ast.parse(text)
-        except SyntaxError as exc:
-            violations.append(_violation(relpath, exc.lineno or 1, "L006-syntax", f"syntax error: {exc.msg}"))
-            return violations
-        for function in _iter_functions(tree):
-            end = function.end_lineno or function.lineno
-            length = end - function.lineno + 1
-            if length > FUNCTION_LINE_LIMIT:
-                violations.append(
-                    _violation(
-                        relpath,
-                        function.lineno,
-                        "L007-function-length",
-                        f"function {function.name} has {length} lines > {FUNCTION_LINE_LIMIT}",
-                    )
+    if not relpath.endswith(".py"):
+        return violations
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        violations.append(_violation(relpath, exc.lineno or 1, "L006-syntax", f"syntax error: {exc.msg}"))
+        return violations
+    for function in _iter_functions(tree):
+        end = function.end_lineno or function.lineno
+        length = end - function.lineno + 1
+        if length > FUNCTION_LINE_LIMIT:
+            violations.append(
+                _violation(
+                    relpath,
+                    function.lineno,
+                    "L007-function-length",
+                    f"function {function.name} has {length} lines > {FUNCTION_LINE_LIMIT}",
                 )
-            params = _param_count(function)
-            if params > PARAMETER_LIMIT:
-                violations.append(
-                    _violation(
-                        relpath,
-                        function.lineno,
-                        "L008-parameter-count",
-                        f"function {function.name} has {params} parameters > {PARAMETER_LIMIT}",
-                    )
+            )
+        params = _param_count(function)
+        if params > PARAMETER_LIMIT:
+            violations.append(
+                _violation(
+                    relpath,
+                    function.lineno,
+                    "L008-parameter-count",
+                    f"function {function.name} has {params} parameters > {PARAMETER_LIMIT}",
                 )
-            depth = _nesting_depth(function)
-            if depth > NESTING_LIMIT:
-                violations.append(
-                    _violation(
-                        relpath,
-                        function.lineno,
-                        "L009-nesting",
-                        f"function {function.name} nesting depth {depth} > {NESTING_LIMIT}",
-                    )
+            )
+        depth = _nesting_depth(function)
+        if depth > NESTING_LIMIT:
+            violations.append(
+                _violation(
+                    relpath,
+                    function.lineno,
+                    "L009-nesting",
+                    f"function {function.name} nesting depth {depth} > {NESTING_LIMIT}",
                 )
+            )
+    return violations
+
+
+def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
+    lines = text.splitlines()
+    violations = _lint_global_rules(relpath, text, lines)
+    violations.extend(_lint_regression_rules(relpath, text, lines))
+    violations.extend(_lint_file_and_function_limits(relpath, text, lines))
     return violations
 
 

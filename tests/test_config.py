@@ -32,25 +32,30 @@ def test_load_valid_config(tmp_path: Path) -> None:
     assert config.model.allowed_models == ("test-model", "other-model")
     assert config.limits.max_online_envs == 3
     assert config.resource_probe == "host"
-    assert config.solver.bootstrap_timeout_s == 900.0
-    assert config.dispatcher.interval_s == 75.0
+    assert config.tasks.bootstrap_timeout_s == 900.0
+    assert config.runtime.interval_s == 3.0
+    assert config.runtime.max_workers == config.model.max_concurrency
+    assert config.worker.type == "agent_cli"
+    assert config.solver_uid == 1000
 
 
 def test_hosted_run_mode_config(tmp_path: Path) -> None:
     config = load_env_config(valid_env(tmp_path, ARENA_RUN_MODE="hosted"))
     assert config.run_mode == "hosted"
     assert config.validate() is None
-    from arena.runner import _solver_env
+    from arena.runner import _worker_env
 
-    env = _solver_env(
+    env = _worker_env(
         config,
-        graph_url="http://127.0.0.1:1",
         gateway_url="http://127.0.0.1:2/v1",
         platform_proxy_url="http://127.0.0.1:3",
         deadline=123.0,
-        source_env={"PATH": "/usr/bin"},
+        source_env={"PATH": "/usr/bin", "ARENA_TARGET_PROXY": "socks5h://127.0.0.1:4"},
     )
     assert env["ARENA_PLATFORM_PROXY_URL"] == "http://127.0.0.1:3"
+    assert env["ARENA_GATEWAY_URL"] == "http://127.0.0.1:2/v1"
+    assert env["HTTP_PROXY"] == "socks5h://127.0.0.1:4"
+    assert "ARENA_SOLVER_TOKEN" not in env and "ARENA_MODEL_API_KEY" not in env
     assert not any("access" in key.lower() or "browser" in key.lower() for key in env)
 
 
@@ -148,7 +153,7 @@ def test_initial_concurrency_and_solver_uid_config(tmp_path: Path) -> None:
     assert cfg.model.max_concurrency == 16
     assert cfg.model.initial_concurrency == 4
     cfg2 = load_env_config(valid_env(tmp_path, ARENA_SOLVER_UID="1000", ARENA_SOLVER_GID="1001"))
-    assert cfg2.dispatcher.solver_uid == 1000 and cfg2.dispatcher.solver_gid == 1001
+    assert cfg2.solver_uid == 1000 and cfg2.solver_gid == 1001
     missing_uid = valid_env(tmp_path)
     missing_uid.pop("ARENA_SOLVER_UID")
     try:
@@ -163,3 +168,43 @@ def test_initial_concurrency_and_solver_uid_config(tmp_path: Path) -> None:
         except ValueError:
             continue
         raise AssertionError(f"expected failure for {bad}")
+
+
+def test_cairn_dispatcher_settings_from_env(tmp_path: Path) -> None:
+    env = valid_env(
+        tmp_path,
+        ARENA_DISPATCH_INTERVAL_S="2",
+        ARENA_MAX_WORKERS="6",
+        ARENA_MAX_RUNNING_PROJECTS="5",
+        ARENA_MAX_PROJECT_WORKERS="3",
+        ARENA_WORKER_HEALTHCHECK="disabled",
+        ARENA_WORKER_NAME="w1",
+        ARENA_WORKER_MAX_RUNNING="5",
+        ARENA_REASON_MAX_INTENTS="2",
+        ARENA_BOOTSTRAP_CONCLUDE_TIMEOUT_S="60",
+        ARENA_EXPLORE_CONCLUDE_TIMEOUT_S="70",
+    )
+    cfg = load_env_config(env)
+    assert cfg.runtime.interval_s == 2.0
+    assert cfg.runtime.max_workers == 6
+    assert cfg.runtime.max_running_projects == 5
+    assert cfg.runtime.max_project_workers == 3
+    assert cfg.runtime.worker_healthcheck == "disabled"
+    assert cfg.worker.name == "w1"
+    assert cfg.worker.max_running == 5
+    assert cfg.tasks.reason_max_intents == 2
+    assert cfg.tasks.bootstrap_conclude_timeout_s == 60.0
+    assert cfg.tasks.explore_conclude_timeout_s == 70.0
+    settings = cfg.dispatch_settings()
+    assert settings.runtime is cfg.runtime and settings.workers[0].name == "w1"
+    for bad in (
+        {"ARENA_WORKER_HEALTHCHECK": "weird"},
+        {"ARENA_MAX_WORKERS": "0"},
+        {"ARENA_MAX_PROJECT_WORKERS": "0"},
+        {"ARENA_WORKER_MAX_RUNNING": "0"},
+        {"ARENA_REASON_MAX_INTENTS": "0"},
+        {"ARENA_MAX_RUNNING_PROJECTS": "-1"},
+        {"ARENA_BOOTSTRAP_CONCLUDE_TIMEOUT_S": "0"},
+    ):
+        with pytest.raises(ConfigError):
+            load_env_config(valid_env(tmp_path, **bad))

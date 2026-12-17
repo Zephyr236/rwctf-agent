@@ -1,148 +1,78 @@
+"""Runner 端到端测试：Cairn 风格 Dispatcher + 本地 Worker workspace + 平台环境/提交代理。"""
+
+from __future__ import annotations
+
 import json
 import threading
-import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from arena.config import DispatcherConfig, EnvConfig, Limits, ModelConfig, SolverConfig
-from arena.platform.base import ChallengeMeta, FileEntry, PlatformError, SubmitResult
-from arena.runner import _platform_completed, run_attempt
-
-
-class ModelServer:
-    def __init__(self) -> None:
-        self.requests: list[dict] = []
-        self.lock = threading.Lock()
-        self.dispatcher_payload = {
-            "solvers": {"c-online": 1, "c-offline": 1},
-            "envs": ["c-online"],
-            "reason": "e2e allocation",
-        }
-        self.server: ThreadingHTTPServer | None = None
-        self.thread: threading.Thread | None = None
-        self.url = ""
-
-    def start(self) -> "ModelServer":
-        server_self = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, fmt, *args):
-                return
-
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length).decode() or "{}")
-                with server_self.lock:
-                    server_self.requests.append(payload)
-                if payload.get("tools"):
-                    solved = False
-                    for item in payload.get("messages", []):
-                        if isinstance(item, dict) and item.get("role") == "tool":
-                            try:
-                                content = json.loads(str(item.get("content") or ""))
-                            except (ValueError, TypeError):
-                                continue
-                            if isinstance(content, dict) and content.get("correct") is True:
-                                solved = True
-                    if solved:
-                        call = {
-                            "name": "conclude_fact",
-                            "arguments": json.dumps(
-                                {
-                                    "description": "solved via flag",
-                                    "complete_from": ["self"],
-                                    "complete_description": "flag verified by platform",
-                                }
-                            ),
-                        }
-                    else:
-                        call = {"name": "submit_flag", "arguments": json.dumps({"flag": "flag{ok}"})}
-                    message = {
-                        "role": "assistant",
-                        "content": "",
-                        "tool_calls": [
-                            {"id": "call_1", "type": "function", "function": call},
-                        ],
-                    }
-                else:
-                    message = {
-                        "role": "assistant",
-                        "content": json.dumps(server_self.dispatcher_payload),
-                    }
-                body = json.dumps(
-                    {
-                        "choices": [{"message": message}],
-                        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-                    }
-                ).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        return self
-
-    def stop(self) -> None:
-        if self.server is not None:
-            self.server.shutdown()
-            self.server.server_close()
-        if self.thread is not None:
-            self.thread.join(timeout=5)
+from arena.config import EnvConfig, Limits, ModelConfig, WorkerCliConfig
+from arena.dispatcher.envcontrol import HINT_ENV_RECREATED
+from arena.dispatcher.models import RuntimeConfig, TasksConfig, WorkerConfig
+from arena.dispatcher.runtime.workspace import ProjectWorkspace
+from arena.graph.client import GraphClient
+from arena.graph.server import GraphServer
+from arena.graph.store import GraphStore
+from arena.platform.base import ChallengeMeta, FileEntry, PlatformError
+from arena.runner import (
+    _make_env_hint,
+    _stage_challenges,
+    _worker_env,
+    build_challenge_brief,
+    build_goal,
+    run_attempt,
+)
 
 
 class FakePlatform:
-    def __init__(self) -> None:
+    def __init__(self, completed: set[str] | None = None) -> None:
+        self.completed = set(completed or set())
         self.started: list[str] = []
         self.closed: list[str] = []
-        self.submitted: list[tuple[str, str]] = []
-        self.completed: set[str] = set()
+        self.fail_files_for: str | None = None
+        self.fail_download_for: str | None = None
+        self.checker_error = False
 
     def list_challenges(self) -> list[ChallengeMeta]:
-        return [
-            ChallengeMeta.from_payload(
-                {
-                    "unique_code": "c-online",
-                    "title": "Online Challenge",
-                    "description": "solve the web target",
-                    "category": "web",
-                    "tags": ["online"],
-                    "points": 1000,
-                    "flag_count": 1,
-                    "container_addr": ["10.0.0.1:80"],
-                    "data_plane": True,
-                    "container_status": "running",
-                }
-            ),
-            ChallengeMeta.from_payload(
-                {
-                    "unique_code": "c-offline",
-                    "title": "Offline Challenge",
-                    "description": "solve the crypto file",
-                    "category": "crypto",
-                    "points": 1000,
-                    "flag_count": 1,
-                    "container_addr": [],
-                }
-            ),
-        ]
+        online = ChallengeMeta.from_payload(
+            {
+                "unique_code": "c-online",
+                "title": "Online Challenge",
+                "description": "solve the web target",
+                "category": "web",
+                "tags": ["online"],
+                "points": 1000,
+                "flag_count": 1,
+                "container_addr": ["10.0.0.1:80"],
+                "data_plane": True,
+                "container_status": "running",
+                "is_completed": "c-online" in self.completed,
+            }
+        )
+        offline = ChallengeMeta.from_payload(
+            {
+                "unique_code": "c-offline",
+                "title": "Offline Challenge",
+                "description": "solve the crypto file",
+                "category": "crypto",
+                "points": 1000,
+                "flag_count": 1,
+                "container_addr": [],
+                "is_completed": "c-offline" in self.completed,
+            }
+        )
+        return [online, offline]
 
     def list_files(self, code: str) -> list[FileEntry]:
-        if code == "c-online":
-            raise PlatformError("no files endpoint for online challenge")
-        return [
-            FileEntry(name="a.txt", path="a.txt", size=5, type="file"),
-            FileEntry(name="bad.bin", path="bad.bin", size=3, type="file"),
-        ]
+        if code == self.fail_files_for:
+            raise PlatformError("files endpoint down")
+        return [FileEntry(name="a.txt", path="a.txt", size=5, type="file")]
 
     def download_file(self, code: str, entry: FileEntry) -> bytes:
-        if entry.path == "bad.bin":
+        if code == self.fail_download_for:
             raise PlatformError("download failed")
         return b"hello"
 
@@ -154,258 +84,262 @@ class FakePlatform:
         self.closed.append(code)
         return {"unique_code": code, "closed": True}
 
-    def submit_flag(self, code: str, flag: str) -> SubmitResult:
-        self.submitted.append((code, flag))
-        self.completed.add(code)
-        return SubmitResult(correct=True, message="ok", is_completed=True, correct_flag_count=1, total_flag_count=1)
-
-    def completed_codes(self, codes: list[str]) -> set[str]:
-        return {code for code in codes if code in self.completed}
-
     def challenge_completed(self, code: str) -> bool:
+        if self.checker_error:
+            raise PlatformError("status down")
         return code in self.completed
 
 
-def make_config(tmp_path: Path, model_url: str, **overrides) -> EnvConfig:
-    model = ModelConfig(
-        name="test-model",
-        base_url=model_url + "/v1",
-        api_key="test-key",
-        allowed_models=("test-model",),
-        timeout_s=10.0,
-        max_concurrency=4,
-        max_retries=1,
-        retry_backoff_s=0.01,
-    )
-    solver = SolverConfig(
-        bootstrap_timeout_s=10.0,
-        explore_timeout_s=10.0,
-        reason_timeout_s=5.0,
-        wrap_timeout_s=2.0,
-        heartbeat_interval_s=1.0,
-        max_turns=5,
-        bash_auto_bg_s=1.0,
-        bash_max_timeout_s=2.0,
-        idle_backoff_s=0.05,
-        jobs_limit=2,
-    )
-    dispatcher = DispatcherConfig(
-        interval_s=0.2,
-        model_timeout_s=5.0,
-        memory_reserve_mb=0.0,
-        per_solver_mb=1.0,
-        env_retry_s=0.2,
-        close_grace_s=2.0,
-    )
+def make_config(
+    tmp_path: Path,
+    *,
+    worker_type: str = "mock",
+    worker_env: dict[str, str] | None = None,
+    run_mode: str = "local-interactive",
+    attempt_duration_s: float = 5.0,
+    solver_uid: int | None = None,
+) -> EnvConfig:
     return EnvConfig(
-        run_mode="local-interactive",
+        run_mode=run_mode,
         solver_api_base="http://127.0.0.1:9/openapi/v1",
-        solver_token="test-token",
-        model=model,
-        limits=Limits(max_online_envs=1, env_duration_s=60.0, attempt_duration_s=30.0),
-        resource_probe="host",
+        solver_token="test-solver-token",
+        model=ModelConfig(
+            name="test-model",
+            base_url="http://127.0.0.1:9/v1",
+            api_key="test-model-key",
+            allowed_models=("test-model",),
+        ),
+        limits=Limits(max_online_envs=1, env_duration_s=0.0, attempt_duration_s=attempt_duration_s),
+        tasks=TasksConfig(
+            bootstrap_timeout_s=3.0,
+            bootstrap_conclude_timeout_s=2.0,
+            reason_timeout_s=1.0,
+            reason_max_intents=2,
+            explore_timeout_s=2.0,
+            explore_conclude_timeout_s=2.0,
+        ),
+        runtime=RuntimeConfig(
+            interval_s=0.05,
+            max_workers=2,
+            max_project_workers=2,
+            worker_healthcheck="disabled",
+        ),
+        worker=WorkerConfig(name="mock", type=worker_type, max_running=2, env=worker_env or {}),
+        worker_cli=WorkerCliConfig(),
+        env_retry_s=0.1,
+        close_grace_s=0.2,
+        solver_uid=solver_uid,
         runs_dir=str(tmp_path / "runs"),
-        solver=solver,
-        dispatcher=dispatcher,
     )
 
 
-@pytest.fixture()
-def model_server():
-    server = ModelServer().start()
-    yield server
-    server.stop()
+def read_events(run_dir: Path) -> list[dict]:
+    return [json.loads(line) for line in (run_dir / "runlog.jsonl").read_text().splitlines()]
 
 
-def test_runner_end_to_end(tmp_path: Path, model_server: ModelServer) -> None:
-    config = make_config(tmp_path, model_server.url)
-    platform = FakePlatform()
-    logs: list[str] = []
+def test_runner_end_to_end_completes_and_reports(tmp_path: Path) -> None:
+    platform = FakePlatform(completed={"c-online", "c-offline"})
+    config = make_config(tmp_path)
     report = run_attempt(
         config,
         run_id="e2e",
         platform=platform,
-        log=logs.append,
-        stop_event=threading.Event(),
-        poll_interval_s=0.05,
-    )
-    assert report["status"] == "completed"
-    assert report["solved"] == 2
-    assert report["total"] == 2
-    assert {item["code"] for item in report["challenges"]} == {"c-online", "c-offline"}
-    assert report["last_allocation"]["solvers"] == {"c-online": 1, "c-offline": 1}
-    assert platform.started == ["c-online"]
-    assert platform.closed == ["c-online"]
-    run_dir = tmp_path / "runs" / "e2e"
-    for name in ("report.json", "dispatcher.json", "env-state.json", "runlog.jsonl", "graph.db"):
-        assert (run_dir / name).exists(), name
-    assert (run_dir / "staging" / "c-offline" / "challenge.md").exists()
-    assert (run_dir / "staging" / "c-offline" / "files" / "a.txt").read_text(encoding="utf-8") == "hello"
-    assert not (run_dir / "staging" / "c-offline" / "files" / "bad.bin").exists()
-    lane_dir = run_dir / "work" / "c-offline" / "lane-0"
-    assert (lane_dir / "challenge.md").exists()
-    assert (lane_dir / "files" / "a.txt").read_text(encoding="utf-8") == "hello"
-    assert (run_dir / "work" / "c-offline" / "lane-0.log").exists()
-    saved = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
-    assert saved["status"] == "completed"
-    assert saved["gateway"]["requests"] >= 2
-    assert "resources" in saved and saved["resources"]["total_mb"] > 0
-    kinds = [json.loads(line)["kind"] for line in (run_dir / "runlog.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert "run_started" in kinds and "run_finished" in kinds
-    assert "files_error" in kinds and "download_error" in kinds
-    assert any("run finished" in line for line in logs)
-    assert report["elapsed_s"] > 0
-    assert report["gateway"]["errors"] == 0
-    assert report["resources"]["total_mb"] > 0
-
-
-def test_hosted_profile_runs_without_browser_use(tmp_path: Path, model_server: ModelServer) -> None:
-    from dataclasses import replace
-
-    config = replace(make_config(tmp_path, model_server.url), run_mode="hosted")
-    report = run_attempt(
-        config,
-        run_id="hosted",
-        platform=FakePlatform(),
         log=lambda _m: None,
         stop_event=threading.Event(),
-        poll_interval_s=0.05,
+        poll_interval_s=0.02,
     )
     assert report["status"] == "completed"
     assert report["total"] == 2 and report["solved"] == 2
     assert report["platform_confirmed"] is True
+    assert report["gateway"]["requests"] == 0
+    assert "resources" in report
+    assert all(item["status"] == "completed" for item in report["challenges"])
+    run_dir = tmp_path / "runs" / "e2e"
+    kinds = [item["kind"] for item in read_events(run_dir)]
+    assert "run_started" in kinds and "run_finished" in kinds
+    assert "task_dispatched" in kinds and "task_finished" in kinds
+    workspace = run_dir / "workspaces" / "c-offline"
+    assert (workspace / "files" / "a.txt").read_bytes() == b"hello"
+    assert "Offline Challenge" in (workspace / "challenge.md").read_text()
+    assert "c-online" in platform.started
+    assert "c-offline" not in platform.started
 
 
-def test_runner_stopped_and_deadline(tmp_path: Path, model_server: ModelServer) -> None:
-    model_server.dispatcher_payload = {"solvers": {"c-online": 0, "c-offline": 0}, "envs": [], "reason": "none"}
-    config = make_config(tmp_path, model_server.url)
+def test_runner_logs_file_and_download_errors(tmp_path: Path) -> None:
+    platform = FakePlatform(completed={"c-online", "c-offline"})
+    platform.fail_files_for = "c-online"
+    platform.fail_download_for = "c-offline"
+    config = make_config(tmp_path)
+    report = run_attempt(
+        config,
+        run_id="errors",
+        platform=platform,
+        log=lambda _m: None,
+        stop_event=threading.Event(),
+        poll_interval_s=0.02,
+    )
+    assert report["status"] == "completed"
+    kinds = [item["kind"] for item in read_events(tmp_path / "runs" / "errors")]
+    assert "files_error" in kinds and "download_error" in kinds
+
+
+def test_runner_unconfirmed_platform_hits_deadline_with_hint(tmp_path: Path) -> None:
+    platform = FakePlatform(completed=set())
+    config = make_config(
+        tmp_path,
+        worker_env={"MOCK_REASON_OUTPUT": '{"accepted": false, "reason": "no"}'},
+        attempt_duration_s=0.5,
+    )
+    report = run_attempt(
+        config,
+        run_id="unconfirmed",
+        platform=platform,
+        log=lambda _m: None,
+        stop_event=threading.Event(),
+        poll_interval_s=0.02,
+    )
+    assert report["status"] == "deadline"
+    assert report["solved"] == 0
+    assert report["platform_confirmed"] is True
+    detail_status = {item["code"]: item for item in report["challenges"]}
+    assert detail_status["c-offline"]["status"] == "active"
+    run_dir = tmp_path / "runs" / "unconfirmed"
+    store = GraphStore(run_dir / "graph.db")
+    try:
+        offline = store.get_project("c-offline")
+        assert len(offline.facts) == 3
+        assert any("平台尚未确认" in hint.content for hint in offline.hints)
+    finally:
+        store.close()
+
+
+def test_runner_stopped_and_stop_event(tmp_path: Path) -> None:
+    platform = FakePlatform(completed=set())
+    config = make_config(tmp_path, worker_env={"MOCK_BOOTSTRAP_DELAY": "5"})
     stop = threading.Event()
     stop.set()
     report = run_attempt(
         config,
         run_id="stopped",
-        platform=FakePlatform(),
+        platform=platform,
         log=lambda _m: None,
         stop_event=stop,
-        poll_interval_s=0.05,
+        poll_interval_s=0.02,
     )
     assert report["status"] == "stopped"
     assert report["solved"] == 0
-    report2 = run_attempt(
+
+
+def test_runner_hosted_profile_artifacts_permissions_and_platform_error(tmp_path: Path) -> None:
+    platform = FakePlatform(completed={"c-online", "c-offline"})
+    config = make_config(tmp_path, run_mode="hosted")
+    report = run_attempt(
         config,
-        run_id="deadline",
-        platform=FakePlatform(),
+        run_id="hosted",
+        platform=platform,
         log=lambda _m: None,
         stop_event=threading.Event(),
-        poll_interval_s=0.05,
-        minutes=0.001,
+        poll_interval_s=0.02,
     )
-    assert report2["status"] == "deadline"
+    assert report["status"] == "completed" and report["solved"] == 2
+    run_dir = tmp_path / "runs" / "hosted"
+    assert (run_dir.stat().st_mode & 0o111) == 0o111
+    for name in ("runlog.jsonl", "graph.db", "report.json"):
+        path = run_dir / name
+        assert (path.stat().st_mode & 0o077) == 0
+
+    error_platform = FakePlatform(completed=set())
+    error_platform.checker_error = True
+    config2 = make_config(tmp_path, attempt_duration_s=0.4)
+    report2 = run_attempt(
+        config2,
+        run_id="platform_error",
+        platform=error_platform,
+        log=lambda _m: None,
+        stop_event=threading.Event(),
+        poll_interval_s=0.02,
+    )
+    assert report2["platform_confirmed"] is False
+    assert report2["solved"] == 0
+    assert all(item["status"] != "completed" for item in report2["challenges"])
 
 
-def test_runner_no_challenges(tmp_path: Path, model_server: ModelServer) -> None:
+def test_runner_no_challenges_raises(tmp_path: Path) -> None:
     class EmptyPlatform(FakePlatform):
         def list_challenges(self) -> list[ChallengeMeta]:
             return []
 
-    config = make_config(tmp_path, model_server.url)
+    config = make_config(tmp_path)
     with pytest.raises(RuntimeError):
-        run_attempt(config, run_id="empty", platform=EmptyPlatform(), log=lambda _m: None, stop_event=threading.Event())
+        run_attempt(
+            config,
+            run_id="empty",
+            platform=EmptyPlatform(),
+            log=lambda _m: None,
+            stop_event=threading.Event(),
+            poll_interval_s=0.02,
+        )
 
 
-def test_runner_minutes_override(tmp_path: Path, model_server: ModelServer) -> None:
-    config = make_config(tmp_path, model_server.url)
-    start = time.time()
-    report = run_attempt(
+def test_brief_goal_worker_env_and_env_hint(tmp_path: Path) -> None:
+    platform = FakePlatform(completed=set())
+    challenge = platform.list_challenges()[0]
+    brief = build_challenge_brief(challenge, [("a.txt", 5)])
+    assert "Online Challenge" in brief and "target_addr" in brief and "files/a.txt" in brief
+    assert "category: web" in brief
+    assert "tags: online" in brief
+    assert "solve the web target" in brief
+    assert "需要正确 flag 数: 1" in build_goal(challenge)
+    offline = platform.list_challenges()[1]
+    assert "需要正确 flag 数: 1" in build_goal(offline)
+    zero_flag = replace(challenge, flag_count=0)
+    assert "需要正确 flag 数" not in build_goal(zero_flag)
+
+    config = make_config(tmp_path)
+    env = _worker_env(
         config,
-        run_id="short",
-        platform=FakePlatform(),
-        log=lambda _m: None,
-        stop_event=threading.Event(),
-        poll_interval_s=0.02,
-        minutes=0.01,
-    )
-    assert report["status"] in ("deadline", "completed")
-    assert report["elapsed_s"] < 10
-    assert time.time() - start < 10
-
-
-def test_solver_env_injects_target_proxy_and_excludes_secrets(tmp_path: Path) -> None:
-    from arena.runner import _solver_env
-
-    config = make_config(tmp_path, "http://127.0.0.1:9")
-    env = _solver_env(
-        config,
-        graph_url="http://127.0.0.1:1",
         gateway_url="http://127.0.0.1:2/v1",
         platform_proxy_url="http://127.0.0.1:3",
-        deadline=123.0,
+        deadline=99.0,
         source_env={
             "PATH": "/usr/bin",
-            "HOME": "/root",
-            "ARENA_MODEL_API_KEY": "secret-model-key",
-            "ARENA_SOLVER_TOKEN": "secret-solver-token",
-            "ARENA_TARGET_PROXY": "socks5h://user:pass@10.0.0.1:1080",
+            "ARENA_TARGET_PROXY": "socks5h://127.0.0.1:4",
+            "ARENA_SOLVER_TOKEN": "hidden",
+            "ARENA_MODEL_API_KEY": "hidden",
         },
     )
-    assert env["PATH"] == "/usr/bin"
-    assert "HOME" not in env and "TMPDIR" not in env
-    assert env["ALL_PROXY"] == "socks5h://user:pass@10.0.0.1:1080"
-    assert env["HTTP_PROXY"] == "socks5h://user:pass@10.0.0.1:1080"
-    assert "127.0.0.1" in env["NO_PROXY"]
-    assert "ARENA_MODEL_API_KEY" not in env and "ARENA_SOLVER_TOKEN" not in env
-    assert env["ARENA_PLATFORM_PROXY_URL"] == "http://127.0.0.1:3"
+    assert env["NO_PROXY"].startswith("127.0.0.1,localhost")
+    assert "ARENA_SOLVER_TOKEN" not in env and "ARENA_MODEL_API_KEY" not in env
+
+    store = GraphStore(":memory:")
+    server = GraphServer(store)
+    client = GraphClient(server.start())
+    try:
+        client.create_project("c-online", "Online", "origin", "goal")
+        hint = _make_env_hint(platform, client)
+        hint("c-online", f"{HINT_ENV_RECREATED}（旧地址可能已失效）", "tester")
+        hints = client.get_project("c-online")["hints"]
+        assert any("10.0.0.1:80" in item["content"] for item in hints)
+    finally:
+        server.stop()
+        store.close()
 
 
-def test_platform_completed_helper_fallbacks() -> None:
-    challenges = [ChallengeMeta.from_payload({"unique_code": "c1", "title": "C1"})]
+def test_stage_challenges_downloads_nested_multiple_files(tmp_path: Path) -> None:
+    class MultiFilePlatform(FakePlatform):
+        def list_files(self, code: str) -> list[FileEntry]:
+            return [
+                FileEntry(name="a.txt", path="nested/a.txt", size=5, type="file"),
+                FileEntry(name="b.txt", path="nested/b.txt", size=5, type="file"),
+            ]
 
-    class ListOnly:
-        def list_challenges(self) -> list[ChallengeMeta]:
-            return [ChallengeMeta.from_payload({"unique_code": "c1", "title": "C1", "is_completed": True})]
+    class GraphSink:
+        def create_project(self, *args: object, **kwargs: object) -> dict:
+            return {}
 
-    class Broken:
-        def list_challenges(self) -> list[ChallengeMeta]:
-            raise PlatformError("down")
-
-    class Batched:
-        def completed_codes(self, codes: list[str]) -> set[str]:
-            return {code for code in codes if code == "c1"}
-
-    assert _platform_completed(Batched(), challenges) == {"c1"}
-    assert _platform_completed(ListOnly(), challenges) == {"c1"}
-    assert _platform_completed(Broken(), challenges) is None
-    assert _platform_completed(object(), challenges) is None
-
-
-def test_scrub_runtime_secrets_removes_credentials(monkeypatch) -> None:
-    from arena.runner import _scrub_runtime_secrets
-
-    for key in ("ARENA_SOLVER_TOKEN", "ARENA_MODEL_API_KEY", "BENCHMARK_TOKEN"):
-        monkeypatch.setenv(key, "secret")
-    monkeypatch.setenv("ARENA_MODEL_NAME", "kept")
-    _scrub_runtime_secrets()
-    import os
-
-    for key in ("ARENA_SOLVER_TOKEN", "ARENA_MODEL_API_KEY", "BENCHMARK_TOKEN"):
-        assert key not in os.environ
-    assert os.environ["ARENA_MODEL_NAME"] == "kept"
-
-
-def test_run_artifacts_are_owner_only(tmp_path: Path, model_server: ModelServer) -> None:
-    config = make_config(tmp_path, model_server.url)
-    run_attempt(
-        config,
-        run_id="perm",
-        platform=FakePlatform(),
-        log=lambda _m: None,
-        stop_event=threading.Event(),
-        poll_interval_s=0.02,
-        minutes=0.005,
-    )
-    run_dir = tmp_path / "runs" / "perm"
-    for name in ("runlog.jsonl", "graph.db", "dispatcher.json", "report.json"):
-        path = run_dir / name
-        if path.exists():
-            assert (path.stat().st_mode & 0o077) == 0
-    assert (run_dir.stat().st_mode & 0o111) == 0o111
+    platform = MultiFilePlatform()
+    backend = ProjectWorkspace(tmp_path / "ws")
+    _stage_challenges(platform, GraphSink(), backend, platform.list_challenges()[:1], lambda *_args: None)
+    base = tmp_path / "ws" / "c-online" / "files" / "nested"
+    assert (base / "a.txt").read_bytes() == b"hello"
+    assert (base / "b.txt").read_bytes() == b"hello"

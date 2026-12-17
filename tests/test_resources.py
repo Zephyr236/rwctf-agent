@@ -1,3 +1,4 @@
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ def test_host_probe_reads_proc(tmp_path: Path) -> None:
     proc = tmp_path / "proc"
     write(
         proc / "meminfo",
-        "MemTotal:       8388608 kB\nMemFree: 100 kB\nMemAvailable:   4194304 kB\n"
+        "MemTotal:       8388608 kB\nMemFree: 100 kB\n\nMemAvailable:   4194304 kB\n"
         "SwapTotal:      2097152 kB\nSwapFree:       1048576 kB\n",
     )
     write(proc / "loadavg", "0.50 0.30 0.10 1/100 1234\n")
@@ -27,6 +28,15 @@ def test_host_probe_reads_proc(tmp_path: Path) -> None:
     assert snap.swap_used_mb == pytest.approx(1024.0)
     assert snap.source == "host"
     assert snap.to_dict()["source"] == "host"
+    with pytest.raises(FrozenInstanceError):
+        snap.total_mb = 0.0
+
+
+def test_host_probe_cpu_count_from_os(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    proc = tmp_path / "proc"
+    write(proc / "meminfo", "MemTotal: 1048576 kB\nMemAvailable: 524288 kB\n")
+    monkeypatch.setattr("arena.resources.os.cpu_count", lambda: 7)
+    assert HostProbe(proc_root=proc).snapshot().cpu_count == 7
 
 
 def test_host_probe_fallbacks(tmp_path: Path) -> None:

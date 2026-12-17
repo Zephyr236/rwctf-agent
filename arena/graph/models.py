@@ -50,6 +50,7 @@ class Intent:
             "status": self.status,
             "created_at": self.created_at,
             "concluded_at": self.concluded_at,
+            "last_heartbeat_at": self.last_heartbeat_at,
         }
 
 

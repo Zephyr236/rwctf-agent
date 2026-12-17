@@ -1,12 +1,32 @@
+"""Tests for custom lint rules and CI/support scripts."""
+
+from __future__ import annotations
+
+import ast
 import json
+import os
+import signal
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
-from arena.config import EnvConfig, ModelConfig, load_env_config
-from scripts import ci_agents, lint_rules, mutation_test, preflight, secret_scan
+import pytest
+
+from arena.config import ConfigError, load_env_config
+from scripts import ci_agents, lint_rules, mutation_test, preflight, run_attempt, secret_scan
+
+ROOT = Path(__file__).resolve().parents[1]
+
+PROMPT_PLACEHOLDERS = {
+    "bootstrap.md": ("{origin}", "{goal}", "{hints}"),
+    "bootstrap_conclude.md": ("{origin}", "{goal}", "{hints}"),
+    "explore.md": ("{graph_yaml}", "{intent_id}", "{intent_description}"),
+    "explore_conclude.md": ("{graph_yaml}", "{intent_id}", "{intent_description}"),
+    "reason.md": ("{graph_yaml}", "{fact_ids}", "{open_intents}", "{max_intents}"),
+}
 
 
-def valid_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
+def _valid_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
     env = {
         "ARENA_RUN_MODE": "local-interactive",
         "ARENA_SOLVER_API_BASE": "http://127.0.0.1:9/openapi/v1",
@@ -14,10 +34,10 @@ def valid_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "ARENA_MODEL_NAME": "test-model",
         "ARENA_MODEL_BASE_URL": "http://127.0.0.1:9/v1",
         "ARENA_MODEL_API_KEY": "test-model-key",
-        "ARENA_ALLOWED_MODELS": "test-model",
-        "ARENA_MAX_ONLINE_ENVS": "2",
-        "ARENA_ENV_DURATION_S": "60",
-        "ARENA_ATTEMPT_DURATION_S": "120",
+        "ARENA_ALLOWED_MODELS": "test-model,other-model",
+        "ARENA_MAX_ONLINE_ENVS": "3",
+        "ARENA_ENV_DURATION_S": "1800",
+        "ARENA_ATTEMPT_DURATION_S": "18000",
         "ARENA_RUNS_DIR": str(tmp_path / "runs"),
         "ARENA_SOLVER_UID": "1000",
     }
@@ -25,604 +45,633 @@ def valid_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
     return env
 
 
-# ---------------------------------------------------------------- preflight
-
-
-def test_preflight_ok_and_invalid(tmp_path: Path) -> None:
-    ok, messages, config = preflight.run_preflight(valid_env(tmp_path), check_resources=True)
-    assert ok is True and config is not None
-    assert any("config ok" in message for message in messages)
-    assert any("resources" in message or "resource probe failed" in message for message in messages)
-    ok2, messages2, config2 = preflight.run_preflight(
-        valid_env(tmp_path, ARENA_MODEL_NAME="other"), check_resources=False
-    )
-    assert ok2 is False and config2 is None
-    assert any("config error" in message for message in messages2)
-    ok3, messages3, _ = preflight.run_preflight({}, check_resources=False)
-    assert ok3 is False and messages3
-
-
-def test_preflight_check_config_and_cli(monkeypatch, tmp_path: Path) -> None:
-    config = load_env_config(valid_env(tmp_path))
-    assert preflight.check_config(config) == []
-    broken = replace(config, model=ModelConfig(name="bad", base_url="u", api_key="k", allowed_models=("other",)))
-    problems = preflight.check_config(broken)
-    assert problems and "allowed models" in problems[0]
-    for key, value in valid_env(tmp_path).items():
+def _install_env(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> None:
+    for key in list(os.environ):
+        if key.startswith("ARENA_"):
+            monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
         monkeypatch.setenv(key, value)
-    assert preflight.main(["--no-resources"]) == 0
-    monkeypatch.setenv("ARENA_MODEL_NAME", "nope")
-    assert preflight.main(["--no-resources"]) == 2
 
 
-# ---------------------------------------------------------------- secret scan
+def _rules(relpath: str, text: str) -> set[str]:
+    return {item["rule"] for item in lint_rules.lint_source(relpath, text)}
 
 
-def test_secret_scan_patterns_and_placeholders() -> None:
-    text = "\n".join(
-        [
-            "model = sk-amr-abcdefghijklmnopqrstuvwxyz123456",  # secret-scan-allow
-            "pat = github_pat_" + "A" * 30,
-            "arena = arena_" + "B" * 30,
-            "solver = st_" + "C" * 30,
-            "-----BEGIN RSA PRIVATE KEY-----",  # secret-scan-allow
-            "placeholder = sk-test-123456789012345678901234",
-            "short = st_...",
-            "fake arena token: arena_test_" + "D" * 20,
-        ]
-    )
-    findings = secret_scan.scan_text("sample.txt", text)
-    kinds = [item["kind"] for item in findings]
-    assert kinds.count("model_api_key") == 1
-    assert "github_pat" in kinds and "arena_token" in kinds and "solver_token" in kinds and "private_key" in kinds
-    assert not any(item["line"] in (6, 7) for item in findings)
-    assert secret_scan.is_placeholder("sk-test-12345678901234567890")
-    assert not secret_scan.is_placeholder("sk-amr-abcdefghijklmnopqrstuvwxyz")  # secret-scan-allow
-
-
-def test_secret_scan_repo_and_cli(tmp_path: Path, capsys) -> None:
-    (tmp_path / "clean.md").write_text("nothing here", encoding="utf-8")
-    (tmp_path / "binary.bin").write_bytes(b"\x00sk-amr-abcdefghijklmnopqrstuvwxyz")  # secret-scan-allow
-    assert secret_scan.scan_repo(tmp_path) == []
-    assert secret_scan.main([str(tmp_path)]) == 0
-    (tmp_path / "bad.txt").write_text(
-        "key=sk-amr-abcdefghijklmnopqrstuvwxyz123456\n",  # secret-scan-allow
-        encoding="utf-8",
-    )
-    findings = secret_scan.scan_repo(tmp_path)
-    assert len(findings) == 1 and findings[0]["path"] == "bad.txt"
-    assert secret_scan.main([str(tmp_path)]) == 1
-    assert "secret scan passed" in capsys.readouterr().out
-
-
-# ---------------------------------------------------------------- lint rules
-
-
-def test_lint_source_rules() -> None:
-    bad_core = "\n".join(
-        [
-            'URL = "https://example.com"',  # lint-allow
-            'MODEL = "deepseek"',
-            'TOOL = "browser-use"',
-            'PATH = "/root/key"',
-            'FLAG = "flag{sample}"',
-            "print(config.api_key)",
-        ]
-    )
-    violations = lint_rules.lint_source("arena/mod.py", bad_core)
-    rules = {item["rule"] for item in violations}
-    assert "L001-url_literal" in rules
-    assert "L001-provider_literal" in rules
-    assert "L001-platform_literal" in rules
-    assert "L001-root_path_literal" in rules
-    assert "L002-flag-literal" in rules
-    assert "L003-secret-log" in rules
-    bad_tests = "pytest.mark.skip\nurl = 'https://evil.example'\n"  # lint-allow
-    test_rules = {item["rule"] for item in lint_rules.lint_source("tests/test_x.py", bad_tests)}
-    assert "L004-test_skip" in test_rules and "L004-test_network" in test_rules
-    assert lint_rules.lint_source("arena/ok.py", 'x = "hello"\n') == []
-    assert lint_rules.lint_source("tests/test_local.py", "url = 'http://127.0.0.1:8080'\n") == []
-
-
-def test_lint_source_size_and_structure_rules() -> None:
-    long_file = "\n".join(f"x{i} = {i}" for i in range(801))
-    rules = {item["rule"] for item in lint_rules.lint_source("arena/big.py", long_file)}
-    assert "L005-file-length" in rules
-    long_function = "def big():\n" + "    x = 1\n" * 160
-    rules = {item["rule"] for item in lint_rules.lint_source("arena/fn.py", long_function)}
-    assert "L007-function-length" in rules
-    many_params = "def f(" + ", ".join(f"p{i}" for i in range(16)) + "):\n    return 1\n"
-    rules = {item["rule"] for item in lint_rules.lint_source("arena/fn.py", many_params)}
-    assert "L008-parameter-count" in rules
-    nested_lines = ["def f(x):"]
-    indent = "    "
-    for _ in range(8):
-        nested_lines.append(f"{indent}if x:")
-        indent += "    "
-    nested_lines.append(f"{indent}return 1")
-    nested = "\n".join(nested_lines) + "\n"
-    rules = {item["rule"] for item in lint_rules.lint_source("arena/fn.py", nested)}
-    assert "L009-nesting" in rules
-    syntax = lint_rules.lint_source("arena/bad.py", "def broken(:\n")
-    assert syntax[0]["rule"] == "L006-syntax"
-
-
-def test_lint_repo_and_cli(tmp_path: Path) -> None:
-    (tmp_path / "arena").mkdir()
-    (tmp_path / "tests").mkdir()
-    (tmp_path / "arena" / "good.py").write_text("x = 1\n", encoding="utf-8")
-    (tmp_path / "tests" / "test_good.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
-    assert lint_rules.lint_repo(tmp_path) == []
-    assert lint_rules.main([str(tmp_path)]) == 0
-    (tmp_path / "arena" / "bad.py").write_text('URL = "https://x"\n', encoding="utf-8")  # lint-allow
-    assert lint_rules.lint_repo(tmp_path)
-    assert lint_rules.main([str(tmp_path)]) == 1
-
-
-# ---------------------------------------------------------------- mutation testing
-
-
-def test_generate_mutants() -> None:
-    source = "def f(a, b):\n    return a == b and not a\n"
-    mutants = mutation_test.generate_mutants("arena/mod.py", source, limit=3)
-    assert len(mutants) == 3
-    assert all(mutant.source != source for mutant in mutants)
-    descriptions = [mutant.description for mutant in mutants]
-    assert any("compare" in d for d in descriptions)
-    all_mutants = mutation_test.generate_mutants("arena/mod.py", source)
-    assert len(all_mutants) >= 3
-    assert any("boolop" in m.description for m in all_mutants)
-    assert any("remove not" in m.description for m in all_mutants)
-
-
-def test_run_mutation_testing_detects_survivors(tmp_path: Path, monkeypatch) -> None:
-    (tmp_path / "arena").mkdir()
-    (tmp_path / "tests").mkdir()
-    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8")
-    module = tmp_path / "arena" / "mod.py"
-    module.write_text("def is_even(n):\n    return n % 2 == 0\n", encoding="utf-8")
-    (tmp_path / "tests" / "test_mod.py").write_text(
-        "from arena.mod import is_even\n\ndef test_even():\n    assert is_even(4)\n    assert not is_even(3)\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(mutation_test, "TARGETS", {"arena/mod.py": ["tests/test_mod.py"]})
-    result = mutation_test.run_mutation_testing(tmp_path, threshold=0.8, limit_per_module=5, log=lambda _m: None)
-    assert result["passed"] is True and result["score"] == 1.0 and result["killed"] >= 1
-    (tmp_path / "arena" / "mod.py").write_text(
-        "def unused(n):\n    return n == 1\n\ndef is_even(n):\n    return n % 2 == 0\n", encoding="utf-8"
-    )
-    survived_lines: list[str] = []
-    result2 = mutation_test.run_mutation_testing(tmp_path, threshold=0.6, limit_per_module=2, log=survived_lines.append)
-    assert result2["passed"] is False and result2["survived"] >= 1
-    assert any("SURVIVED" in line for line in survived_lines)
-
-
-# ---------------------------------------------------------------- ci agents
-
-
-def test_build_messages_and_snapshots(tmp_path: Path) -> None:
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "arena").mkdir()
-    (tmp_path / "scripts").mkdir()
-    (tmp_path / "tests").mkdir()
-    (tmp_path / "docs" / "business.md").write_text("BUSINESS DOC CONTENT", encoding="utf-8")
-    (tmp_path / "docs" / "rules-invariants.md").write_text("INVARIANTS DOC", encoding="utf-8")
-    (tmp_path / "docs" / "environments.md").write_text("ENV DOC", encoding="utf-8")
-    (tmp_path / "docs" / "anti-cheat.md").write_text("ANTICHEAT DOC", encoding="utf-8")
-    (tmp_path / "docs" / "comment-policy.md").write_text("COMMENT DOC", encoding="utf-8")
-    (tmp_path / "docs" / "mistake-ledger.md").write_text("LEDGER DOC", encoding="utf-8")
-    (tmp_path / "arena" / "a.py").write_text("x = 1\n", encoding="utf-8")
-    (tmp_path / "scripts" / "lint_rules.py").write_text("y = 2\n", encoding="utf-8")
-    (tmp_path / "tests" / "test_a.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
-    (tmp_path / "README.md").write_text("readme", encoding="utf-8")
-    tests_snapshot = ci_agents.build_snapshot(tmp_path, "tests")
-    assert "tests/test_a.py" in tests_snapshot and "arena/a.py" not in tests_snapshot
-    all_snapshot = ci_agents.build_snapshot(tmp_path, "all")
-    assert "docs/business.md" in all_snapshot and "README.md" in all_snapshot
-    comments_snapshot = ci_agents.build_snapshot(tmp_path, "comments")
-    assert "arena/a.py" in comments_snapshot and "scripts/lint_rules.py" in comments_snapshot
-    ledger_snapshot = ci_agents.build_snapshot(tmp_path, "ledger")
-    assert "scripts/lint_rules.py" in ledger_snapshot
-    small = ci_agents.build_snapshot(tmp_path, "all", max_file_chars=5, max_total_chars=80)
-    assert "snapshot truncated" in small
-    messages = ci_agents.build_messages(ci_agents.AGENTS[0], tmp_path)
-    assert len(messages) == 2 and "BUSINESS DOC CONTENT" in messages[1]["content"]
-    assert "tests/test_a.py" in messages[1]["content"]
-    assert messages[0]["role"] == "system"
-
-
-def test_parse_verdict_and_evaluate() -> None:
-    ok = ci_agents.parse_verdict('{"pass": true, "violations": []}')
-    assert ok == {"pass": True, "violations": []}
-    bad = ci_agents.parse_verdict(
-        'prefix {"pass": true, "violations": [{"file": "a.py", "line": 3, "rule": "R", "evidence": "e",'
-        ' "severity": "HIGH", "suggestion": "s"}]} suffix'
-    )
-    assert bad["pass"] is False
-    assert bad["violations"][0]["severity"] == "high"
-    assert ci_agents.parse_verdict("no json here")["violations"][0]["rule"] == "invalid_output"
-    assert ci_agents.parse_verdict('{"pass": "yes"}')["violations"][0]["rule"] == "invalid_output"
-    assert ci_agents.parse_verdict('{"pass": true, "violations": "none"}') == {"pass": True, "violations": []}
-    assert ci_agents.parse_verdict('{"pass": true, "violations": [1, {"file": "x"}, {"line": "bad"}]}')["violations"]
-    assert (
-        ci_agents.parse_verdict('{"pass": true, "violations": [1, {"file": "x"}, {"line": "bad"}]}')["violations"][0][
-            "line"
-        ]
-        == 0
-    )
-    results = [
-        {"pass": True, "violations": []},
-        {"pass": True, "violations": [{"severity": "low"}]},
-    ]
-    assert ci_agents.evaluate(results) is True
-    low = ci_agents.parse_verdict(
-        '{"pass": true, "violations": [{"file": "x", "line": 1, "rule": "r", "evidence": "e", "severity": "low"}]}'
-    )
-    assert low["pass"] is True and low["violations"]
-    assert ci_agents.evaluate([{"pass": False, "violations": []}]) is False
-    assert ci_agents.evaluate([{"pass": True, "violations": [{"severity": "high"}]}]) is False
-
-
-def test_run_agents_and_main(tmp_path: Path, monkeypatch, capsys) -> None:
-    (tmp_path / "docs").mkdir()
-    for name in ("business", "rules-invariants", "environments", "anti-cheat", "comment-policy", "mistake-ledger"):
-        (tmp_path / "docs" / f"{name}.md").write_text(f"DOC {name}", encoding="utf-8")
-
-    def fake_chat(messages, *, base_url, api_key, model, timeout_s=180.0):
-        if "注释审查" in messages[1]["content"]:
-            return json.dumps(
-                {
-                    "pass": False,
-                    "violations": [
-                        {
-                            "file": "arena/a.py",
-                            "line": 1,
-                            "rule": "C-3",
-                            "evidence": "comment",
-                            "severity": "high",
-                            "suggestion": "remove",
-                        }
-                    ],
-                }
-            )
-        return json.dumps({"pass": True, "violations": []})
-
-    results = ci_agents.run_agents(tmp_path, base_url="http://127.0.0.1:9", api_key="k", model="m", chat=fake_chat)
-    assert len(results) == 5
-    assert any(result["agent"] == "agent4-comments" and not result["pass"] for result in results)
-    assert ci_agents.evaluate(results) is False
-    single = ci_agents.run_agents(
-        tmp_path,
-        base_url="http://127.0.0.1:9",
-        api_key="k",
-        model="m",
-        agent_names=["agent1-business-tests"],
-        chat=fake_chat,
-    )
-    assert len(single) == 1 and single[0]["pass"] is True
-
-    def failing_chat(*_args, **_kwargs):
-        raise ci_agents.AgentError("boom")
-
-    failed = ci_agents.run_agents(
-        tmp_path,
-        base_url="http://127.0.0.1:9",
-        api_key="k",
-        model="m",
-        agent_names=["agent1-business-tests"],
-        chat=failing_chat,
-    )
-    assert failed[0]["pass"] is False and failed[0]["violations"][0]["rule"] == "agent_error"
-
-    monkeypatch.delenv("ARENA_MODEL_API_KEY", raising=False)
-    monkeypatch.delenv("ARENA_MODEL_API_KEY_FILE", raising=False)
-    assert ci_agents.main(["--root", str(tmp_path), "--base-url", "x", "--model", "m"]) == 2
-    monkeypatch.setenv("ARENA_MODEL_API_KEY", "k")
-    monkeypatch.setattr(
-        ci_agents,
-        "run_agents",
-        lambda *_a, **_k: [{"agent": "a", "title": "t", "pass": True, "violations": []}],
-    )
-    assert ci_agents.main(["--root", str(tmp_path), "--base-url", "x", "--model", "m"]) == 0
-    monkeypatch.setattr(
-        ci_agents,
-        "run_agents",
-        lambda *_a, **_k: [
-            {
-                "agent": "a",
-                "title": "t",
-                "pass": False,
-                "violations": [{"file": "f", "line": 1, "rule": "r", "evidence": "e", "severity": "high"}],
-            }
-        ],
-    )
-    assert ci_agents.main(["--root", str(tmp_path), "--base-url", "x", "--model", "m"]) == 1
-    key_file = tmp_path / "key.txt"
-    key_file.write_text("file-key\n", encoding="utf-8")
-    monkeypatch.delenv("ARENA_MODEL_API_KEY", raising=False)
-    monkeypatch.setenv("ARENA_MODEL_API_KEY_FILE", str(key_file))
-    assert ci_agents.main(["--root", str(tmp_path), "--base-url", "x", "--model", "m"]) == 1
-    monkeypatch.setenv("ARENA_MODEL_API_KEY_FILE", str(tmp_path / "missing"))
-    assert ci_agents.main(["--root", str(tmp_path), "--base-url", "x", "--model", "m"]) == 2
-    capsys.readouterr()
-
-
-def test_call_model_with_fake_http(monkeypatch) -> None:
-    calls: list[int] = []
-
-    class Response:
-        def __init__(self, body):
-            self.body = body
-
-        def read(self):
-            return self.body
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    def fake_urlopen(request, timeout=None):
-        calls.append(1)
-        if len(calls) == 1:
-            raise ci_agents.urllib.error.URLError("temporary")
-        return Response(json.dumps({"choices": [{"message": {"content": "hello"}}]}).encode())
-
-    monkeypatch.setattr(ci_agents.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(ci_agents.time, "sleep", lambda _s: None)
-    assert (
-        ci_agents.call_model(
-            [{"role": "user", "content": "x"}], base_url="http://127.0.0.1:9/v1", api_key="k", model="m"
-        )
-        == "hello"
-    )
-
-
-def test_model_config_no_secret_leak_in_public_view(tmp_path: Path) -> None:
-    config: EnvConfig = load_env_config(valid_env(tmp_path))
-    text = json.dumps(config.public_view())
-    assert "test-model-key" not in text and "test-solver-token" not in text
+def _check(relpath: str, text: str, rule: str, expected: bool) -> None:
+    rules = _rules(relpath, text)
+    if expected:
+        assert rule in rules, f"expected {rule} in {sorted(rules)}"
+    else:
+        assert rule not in rules, f"unexpected {rule} in {sorted(rules)}"
 
 
 def test_lint_source_new_regression_rules() -> None:
-    bad_proxy = 'path == "/start"\nclient.start_env("c1")\n'
-    rules = {item["rule"] for item in lint_rules.lint_source("arena/platform/proxy.py", bad_proxy)}
-    assert "L010-solver-env-start" in rules
-    assert (
-        lint_rules.lint_source(
-            "arena/platform/proxy.py",
-            'path == "/status"\npath == "/target"\ndef target_info(): pass\n'
-            '"not_started"\ngetattr(meta, "online", True)\n',
-        )
-        == []
+    l010 = "L010-solver-env-start"
+    for relpath in ("arena/platform/proxy.py", "arena/worker/tools.py"):
+        _check(relpath, 'path = "/start"\n', l010, True)
+        _check(relpath, "def start_env(client):\n    pass\n", l010, True)
+        _check(relpath, "client.start_env(code)\n", l010, True)
+        _check(relpath, "self.platform.start_env(code)\n", l010, False)
+    _check("arena/runner.py", "client.start_env(code)\n", l010, False)
+
+    l012 = "L012-broken-pipe"
+    _check("arena/graph/server.py", 'self.wfile.write(b"ok")\n', l012, True)
+    _check(
+        "arena/graph/server.py",
+        'try:\n    self.wfile.write(b"ok")\nexcept BrokenPipeError:\n    pass\n',
+        l012,
+        False,
     )
-    bad_gate = "required = reserve + per_solver * (len(self.active) + 1)\n"
-    assert "L011-memory-gate-double-count" in {
-        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_gate)
-    }
-    good_gate = (
-        'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nuid = self.config.solver_uid + offset\n'
-        "_isolate_workdir(...)\nrequired = reserve + self._per_solver_mb()\n"
+    _check("scripts/example.py", 'self.wfile.write(b"ok")\n', l012, False)
+
+    l013 = "L013-dispatcher-traceback"
+    loop_path = "arena/dispatcher/scheduler/loop.py"
+    _check(loop_path, 'log("dispatcher unexpected error")\n', l013, True)
+    _check(loop_path, 'log("dispatcher unexpected error")\nLOG.exception("boom")\n', l013, False)
+    _check(loop_path, 'log("normal")\n', l013, False)
+
+    l017 = "L017-dict-iteration-snapshot"
+    env_path = "arena/dispatcher/envcontrol.py"
+    _check(env_path, "for code, rec in self._states.items():\n    pass\n", l017, True)
+    _check(env_path, "for rec in self._states.values():\n    pass\n", l017, True)
+    _check(
+        env_path,
+        "for code, rec in list(self._states.items()):\n    pass\nfor rec in list(self._states.values()):\n    pass\n",
+        l017,
+        False,
     )
-    assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_gate) == []
-    bad_server = "class H:\n    def send(self):\n        self.wfile.write(b'x')\n"
-    assert "L012-broken-pipe" in {item["rule"] for item in lint_rules.lint_source("arena/graph/server.py", bad_server)}
-    good_server = "try:\n    self.wfile.write(b'x')\nexcept BrokenPipeError:\n    pass\n"
-    assert lint_rules.lint_source("arena/graph/server.py", good_server) == []
-    bad_loop = 'log("dispatcher unexpected error: boom")\n'
-    assert "L013-dispatcher-traceback" in {
-        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", bad_loop)
-    }
-    good_loop = (
-        'log("dispatcher unexpected error: boom")\nevent("x", {"traceback": tb})\n'
-        "def _sticky_envs(self): pass\nhas_worker = 1\n"
-        "solved_provider = None\nplatform_solved = set()\npath.chmod(0o600)\n"
+    _check("arena/runner.py", "for rec in self._states.values():\n    pass\n", l017, False)
+
+
+def test_lint_source_worker_isolation_and_secret_rules() -> None:
+    l014 = "L014-worker-home-isolation"
+    runner_path = "arena/runner.py"
+    _check(runner_path, 'BASE_ENV_KEYS = ("PATH", "HOME")\n', l014, True)
+    _check(runner_path, 'BASE_ENV_KEYS = ("TMPDIR",)\n', l014, True)
+    _check(runner_path, 'BASE_ENV_KEYS: tuple[str, ...] = ("HOME",)\n', l014, True)
+    _check(runner_path, 'BASE_ENV_KEYS = ("PATH", "LANG")\n', l014, False)
+
+    workspace_path = "arena/dispatcher/runtime/workspace.py"
+    _check(workspace_path, 'merged["HOME"] = str(ws)\nmerged["TMPDIR"] = str(tmp)\n', l014, False)
+    _check(workspace_path, 'env["HOME"] = "/w"\nenv["TMPDIR"] = "/t"\n', l014, False)
+    _check(workspace_path, 'merged["HOME"] = str(ws)\n', l014, True)
+    _check(workspace_path, 'env["TMPDIR"] = "/t"\n', l014, True)
+
+    l018 = "L018-runner-secret-scrub"
+    _check(runner_path, 'token = os.environ["ARENA_SOLVER_TOKEN"]\n', l018, True)
+    _check(
+        runner_path,
+        'token = os.environ["ARENA_SOLVER_TOKEN"]\ndef _scrub_runtime_secrets():\n    pass\n',
+        l018,
+        False,
     )
-    assert lint_rules.lint_source("arena/dispatcher/loop.py", good_loop) == []
+    _check(runner_path, "PATH_ONLY = True\n", l018, False)
+    config_path = "arena/config.py"
+    _check(config_path, "solver_uid = 1000\n", l018, True)
+    _check(config_path, 'solver_uid = _required_int(env, "ARENA_SOLVER_UID")\n', l018, False)
+    _check(workspace_path, "uid = self.solver_uid + offset\n", l018, False)
+    _check(workspace_path, "uid = self.solver_uid\n", l018, True)
 
 
-def test_lint_source_solver_home_isolation_rule() -> None:
-    bad_runner = 'BASE_ENV_KEYS = ("PATH", "HOME", "TMPDIR")\n'
-    assert "L014-solver-home-isolation" in {
-        item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
-    }
-    good_runner = (
-        'BASE_ENV_KEYS = ("PATH", "LANG")\nstatus = "unverified_completed"\nx = {"platform_confirmed": True}\n'
-        "_secure_file(p)\np.chmod(0o711)\n"
+def test_lint_source_platform_confirmation_and_origin_rules() -> None:
+    l015 = "L015-complete-platform-check"
+    for relpath in ("arena/dispatcher/tasks/bootstrap.py", "arena/dispatcher/tasks/reason.py"):
+        _check(relpath, "platform_confirmed = True\nconfirm_complete = check\n", l015, False)
+        _check(relpath, "platform_confirmed = True\n", l015, True)
+        _check(relpath, "confirm_complete = check\n", l015, True)
+
+    l028 = "L028-platform-token-same-origin"
+    arena_path = "arena/platform/arena.py"
+    arena_text = "same_origin = 1\ninclude_auth=same_origin\nsame_host = 1\n"
+    _check(arena_path, arena_text, l028, False)
+    _check(arena_path, arena_text.replace("same_host", "other_host"), l028, True)
+    _check(arena_path, arena_text.replace("include_auth=same_origin", "include_auth=False"), l028, True)
+    _check(arena_path, "same_origin = 1\n", l028, True)
+
+    l029 = "L029-unverified-completion"
+    runner_path = "arena/runner.py"
+    _check(runner_path, 'status = "unverified_completed"\n"platform_confirmed": True\n', l029, False)
+    _check(runner_path, 'status = "unverified_completed"\n', l029, True)
+    _check(runner_path, '"platform_confirmed": True\n', l029, True)
+
+    l030 = "L030-offline-challenge-start"
+    _check(runner_path, "if not challenge.online:\n    start()\n", l030, True)
+    _check(runner_path, "if challenge.online:\n    start()\n", l030, False)
+    proxy_path = "arena/platform/proxy.py"
+    proxy_text = 'status = "not_started"\nonline = getattr(meta, "online", True)\n'
+    _check(proxy_path, proxy_text, l030, False)
+    _check(proxy_path, 'online = getattr(meta, "online", True)\n', l030, True)
+    _check(proxy_path, 'status = "not_started"\n', l030, True)
+
+    l031 = "L031-run-artifact-permissions"
+    runner_text = "_secure_file(path)\npath.chmod(0o711)\n"
+    _check(runner_path, runner_text, l031, False)
+    _check(runner_path, "_secure_file(path)\n", l031, True)
+    _check(runner_path, "path.chmod(0o711)\n", l031, True)
+
+
+def test_lint_source_prompt_contract_rules() -> None:
+    rule = "L025-prompt-contract-placeholders"
+    prefix = "arena/dispatcher/prompts/default/"
+    for name, placeholders in PROMPT_PLACEHOLDERS.items():
+        relpath = prefix + name
+        text = "\n".join(placeholders) + "\n"
+        _check(relpath, text, rule, False)
+        for placeholder in placeholders:
+            _check(relpath, text.replace(placeholder, ""), rule, True)
+        actual = (ROOT / relpath).read_text(encoding="utf-8")
+        _check(relpath, actual, rule, False)
+    _check(prefix + "other.md", "# empty\n", rule, False)
+
+
+def test_lint_source_model_env_rules() -> None:
+    config_path = "arena/config.py"
+    text = "ARENA_MODEL_MAX_CONCURRENCY = 8\nARENA_MODEL_INITIAL_CONCURRENCY = 0\n"
+    _check(config_path, text, "L016-model-concurrency-env", False)
+    _check(config_path, text, "L019-model-initial-concurrency-env", False)
+    _check(config_path, "ARENA_MODEL_INITIAL_CONCURRENCY = 0\n", "L016-model-concurrency-env", True)
+    _check(config_path, "ARENA_MODEL_MAX_CONCURRENCY = 8\n", "L019-model-initial-concurrency-env", True)
+
+
+def test_lint_source_gateway_priority_rule() -> None:
+    rule = "L024-priority-slot-reserved"
+    gateway_path = "arena/gateway.py"
+    text = "priority = True\nlimit = self.effective - 1\n"
+    _check(gateway_path, text, rule, False)
+    _check(gateway_path, "limit = self.effective - 1\n", rule, True)
+    _check(gateway_path, "priority = True\n", rule, True)
+
+
+def test_lint_source_worker_no_graph_rule() -> None:
+    rule = "L020-worker-no-graph-api"
+    worker_path = "arena/worker/agent.py"
+    _check(worker_path, "from arena.graph.client import GraphClient\n", rule, True)
+    _check(worker_path, "graph = 'arena.graph'\n", rule, True)
+    _check(worker_path, "client = GraphClient()\n", rule, True)
+    _check(worker_path, "x = 1\n", rule, False)
+    _check("arena/dispatcher/scheduler/loop.py", "client = GraphClient()\n", rule, False)
+
+
+def test_lint_source_contract_rule() -> None:
+    rule = "L021-contract-validation"
+    path = "arena/dispatcher/contracts.py"
+    _check(path, "def validate_reason_payload():\n    pass\nmax_intents = 3\n", rule, False)
+    _check(path, "def validate_reason_payload():\n    pass\n", rule, True)
+    _check(path, "max_intents = 3\n", rule, True)
+
+
+def test_lint_source_target_info_rule() -> None:
+    rule = "L022-target-info-tool"
+    proxy_path = "arena/platform/proxy.py"
+    proxy_text = 'def target_info(self):\n    return path == "/target"\n'
+    _check(proxy_path, proxy_text, rule, False)
+    _check(proxy_path, "def target_info(self):\n    return {}\n", rule, True)
+    _check(proxy_path, 'return path == "/target"\n', rule, True)
+    tools_path = "arena/worker/tools.py"
+    tools_text = "TOOLS = ('target_info',)\ndef _tool_target_info():\n    pass\n"
+    _check(tools_path, tools_text, rule, False)
+    _check(tools_path, "def _tool_target_info():\n    pass\n", rule, False)
+    _check(tools_path, "TOOLS = ('target_info',)\n", rule, True)
+    _check(tools_path, "TOOLS = ()\n", rule, True)
+
+
+def test_lint_source_limiter_debounce_rule() -> None:
+    rule = "L023-adaptive-limiter-debounce"
+    gateway_path = "arena/gateway.py"
+    text = "_decrease_window_s = 10.0\nlast = now - self._last_decrease\n"
+    _check(gateway_path, text, rule, False)
+    _check(gateway_path, "last = now - self._last_decrease\n", rule, True)
+    _check(gateway_path, "_decrease_window_s = 10.0\n", rule, True)
+
+
+def test_lint_dockerfile_toolchain_rule() -> None:
+    rule = "L027-image-ctf-toolchain"
+    tools = ("z3", "sympy", "pycryptodome", "scapy", "jq", "sqlite3", "hashcat", "john", "useradd")
+    text = "RUN apt-get install " + " ".join(tools) + "\nENV ARENA_SOLVER_UID=1000\n"
+    _check("Dockerfile", text, rule, False)
+    for tool in tools:
+        _check("Dockerfile", text.replace(tool, "missing"), rule, True)
+    _check("Dockerfile", text.replace("ARENA_SOLVER_UID=1000", "ARENA_SOLVER_UID=2000"), rule, True)
+    actual = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    _check("Dockerfile", actual, rule, False)
+
+
+def test_lint_no_llm_dispatcher_rule() -> None:
+    rule = "L011-no-llm-dispatcher"
+    paths = (
+        "arena/dispatcher/scheduler/loop.py",
+        "arena/dispatcher/tasks/common.py",
+        "arena/dispatcher/tasks/bootstrap.py",
+        "arena/dispatcher/tasks/explore.py",
+        "arena/dispatcher/tasks/reason.py",
     )
-    assert lint_rules.lint_source("arena/runner.py", good_runner) == []
-    bad_alloc = "env = dict(self._env)\n"
-    assert "L014-solver-home-isolation" in {
-        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_alloc)
-    }
-    good_alloc = (
-        'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nuid = self.config.solver_uid + offset\n'
-        "_isolate_workdir(...)\n"
+    for relpath in paths:
+        _check(relpath, "def run():\n    return 1\n", rule, False)
+        _check(relpath, "client = ModelClient()\n", rule, True)
+        _check(relpath, "value = model_client\n", rule, True)
+    _check("arena/worker/agent.py", "client = ModelClient()\n", rule, False)
+
+
+def test_lint_env_slot_stability_rule() -> None:
+    rule = "L026-env-slot-stability"
+    loop_path = "arena/dispatcher/scheduler/loop.py"
+    text = "_env_holders = {}\n_env_ready_codes = set()\ncontroller.reconcile([], holders=_env_holders)\n"
+    _check(loop_path, text, rule, False)
+    _check(loop_path, "controller.reconcile([], holders=_env_holders)\n", rule, True)
+    _check(loop_path, "_env_holders = {}\n_env_ready_codes = set()\n", rule, True)
+    _check(loop_path, "sync([], holders=_env_holders)\n_env_ready_codes = set()\n", rule, True)
+    _check("arena/runner.py", text, rule, False)
+
+
+def test_secret_scan_patterns_and_placeholders() -> None:
+    key = "sk-" + "A" * 24
+    findings = secret_scan.scan_text("x.txt", f"key = {key}\n")
+    assert [(item["path"], item["kind"]) for item in findings] == [("x.txt", "model_api_key")]
+    placeholder = "sk-" + "test" + "A" * 20
+    assert secret_scan.scan_text("x.txt", f"key = {placeholder}\n") == []
+    assert secret_scan.scan_text("x.txt", f"key = {key}  # secret-scan-allow\n") == []
+    assert secret_scan.is_placeholder("sk-dummy" + "A" * 20)
+    assert secret_scan.is_placeholder("abc...")
+    assert secret_scan.is_placeholder("abc…")
+    assert not secret_scan.is_placeholder(key)
+    lines = (
+        "github_pat_" + "B" * 24 + "\n"
+        "arena_" + "C" * 24 + "\n"
+        "st_" + "D" * 24 + "\n" + "-----BEGIN RSA " + "PRIVATE KEY-----" + "\n"
     )
-    assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_alloc) == []
+    kinds = [item["kind"] for item in secret_scan.scan_text("multi.txt", lines)]
+    assert kinds == ["github_pat", "arena_token", "solver_token", "private_key"]
 
 
-def test_lint_source_more_regression_rules() -> None:
-    bad_tools = "def _tool_complete_project(self):\n    pass\n"
-    assert "L015-complete-platform-check" in {
-        item["rule"] for item in lint_rules.lint_source("arena/solver/tools.py", bad_tools)
+def test_secret_scan_repo_filters_and_main(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    (clean / "ok.txt").write_text("nothing sensitive here\n", encoding="utf-8")
+    assert secret_scan.scan_repo(clean) == []
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    key = "sk-" + "A" * 24
+    (root / "leak.txt").write_text(f"token = {key}\n", encoding="utf-8")
+    (root / ".git").mkdir()
+    (root / ".git" / "config").write_text(f"token = {key}\n", encoding="utf-8")
+    (root / "image.png").write_text(f"token = {key}\n", encoding="utf-8")
+    (root / "binary.dat").write_bytes(b"\x00" + key.encode("ascii"))
+    findings = secret_scan.scan_repo(root)
+    assert len(findings) == 1
+    assert findings[0]["path"] == "leak.txt"
+    assert findings[0]["kind"] == "model_api_key"
+
+    assert secret_scan.main([str(clean)]) == 0
+    assert "secret scan passed" in capsys.readouterr().out
+    assert secret_scan.main([str(root)]) == 1
+    captured = capsys.readouterr()
+    assert "leak.txt:1: model_api_key" in captured.out
+    assert "secret scan failed" in captured.err
+
+
+def test_ci_agents_parse_verdict_and_evaluate() -> None:
+    assert ci_agents.parse_verdict('prefix {"pass": true, "violations": []} suffix') == {
+        "pass": True,
+        "violations": [],
     }
-    good_tools = (
-        "self._require_platform_completed()\nself._require_platform_completed()\n"
-        'return ("read_graph",) + FINAL_TOOLS["reason"]\n'
-        'MID_TASK_TOOLS = ("declare_intent", "declare_intents")\n'
-        "def _tool_target_info(self): pass\n"
+    invalid = ci_agents.parse_verdict("not json")
+    assert invalid["pass"] is False
+    assert invalid["violations"][0]["rule"] == "invalid_output"
+    assert ci_agents.parse_verdict('{"pass": "yes"}')["pass"] is False
+    assert ci_agents.parse_verdict('{"pass": true,}')["pass"] is False
+
+    payload = {
+        "pass": True,
+        "violations": [
+            "ignored",
+            {
+                "file": "a.py",
+                "line": "bad",
+                "rule": "r",
+                "evidence": "e" * 500,
+                "severity": "LOW",
+                "suggestion": "s" * 500,
+            },
+        ],
+    }
+    low = ci_agents.parse_verdict(json.dumps(payload))
+    assert low["pass"] is True
+    assert len(low["violations"]) == 1
+    assert low["violations"][0]["line"] == 0
+    assert len(low["violations"][0]["evidence"]) == 400
+    assert len(low["violations"][0]["suggestion"]) == 400
+    high = ci_agents.parse_verdict(json.dumps({"pass": True, "violations": [{"severity": "high"}]}))
+    assert high["pass"] is False
+    defaulted = ci_agents.parse_verdict(json.dumps({"pass": True, "violations": [{"file": "b.py"}]}))
+    assert defaulted["pass"] is False
+    assert defaulted["violations"][0]["severity"] == "high"
+
+    assert ci_agents.evaluate([]) is True
+    assert ci_agents.evaluate([{"pass": True, "violations": []}]) is True
+    assert ci_agents.evaluate([{"pass": True, "violations": [{"severity": "low"}]}]) is True
+    assert ci_agents.evaluate([{"pass": True, "violations": [{"severity": "medium"}]}]) is False
+    assert ci_agents.evaluate([{"pass": True, "violations": [{"severity": ""}]}]) is False
+    assert ci_agents.evaluate([{"pass": False, "violations": []}]) is False
+
+
+def test_ci_agents_snapshot_and_messages(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "business.md").write_text("BUSINESS RULES\n", encoding="utf-8")
+    (root / "tests").mkdir()
+    (root / "tests" / "test_demo.py").write_text("def test_demo():\n    assert True\n", encoding="utf-8")
+    (root / "tests" / "note.md").write_text("not in tests scope\n", encoding="utf-8")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "notes.md").write_text("script notes\n", encoding="utf-8")
+    (root / "arena").mkdir()
+    (root / "arena" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "README.md").write_text("root readme\n", encoding="utf-8")
+
+    snapshot = ci_agents.build_snapshot(root, "tests")
+    assert "===== FILE: tests/test_demo.py =====" in snapshot
+    assert "BUSINESS RULES" not in snapshot
+    assert "note.md" not in snapshot
+    assert "...(truncated)" in ci_agents.build_snapshot(root, "tests", max_file_chars=10)
+
+    small = tmp_path / "small"
+    (small / "tests").mkdir(parents=True)
+    (small / "tests" / "a.py").write_text("a\n", encoding="utf-8")
+    (small / "tests" / "b.py").write_text("b\n", encoding="utf-8")
+    capped = ci_agents.build_snapshot(small, "tests", max_total_chars=45)
+    assert "tests/a.py" in capped
+    assert "(snapshot truncated due to size limit)" in capped
+    assert "tests/b.py" not in capped
+
+    assert ci_agents._read_doc(root, "docs/business.md") == "BUSINESS RULES\n"
+    assert ci_agents._read_doc(root, "docs/missing.md") == "(missing document: docs/missing.md)"
+    all_paths = {path.relative_to(root).as_posix() for path in ci_agents._collect(root, "all")}
+    assert {"README.md", "docs/business.md", "tests/test_demo.py", "arena/mod.py", "scripts/notes.md"} <= all_paths
+    ledger_paths = {path.relative_to(root).as_posix() for path in ci_agents._collect(root, "ledger")}
+    assert "scripts/notes.md" in ledger_paths
+    assert "docs/business.md" not in ledger_paths
+
+    messages = ci_agents.build_messages(ci_agents.AGENTS[0], root)
+    assert [item["role"] for item in messages] == ["system", "user"]
+    assert "只输出一个 JSON" in messages[0]["content"]
+    assert "业务测试审查" in messages[1]["content"]
+    assert "BUSINESS RULES" in messages[1]["content"]
+    assert "test_demo" in messages[1]["content"]
+
+
+def test_ci_agents_run_agents_and_main_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "repo"
+    (root / "tests").mkdir(parents=True)
+    calls: list[dict[str, object]] = []
+
+    def fake_chat(messages: list[dict[str, str]], **kwargs: object) -> str:
+        calls.append({"messages": messages, **kwargs})
+        return '{"pass": true, "violations": []}'
+
+    results = ci_agents.run_agents(
+        root,
+        base_url="http://127.0.0.1:9/v1",
+        api_key="test-key",
+        model="test-model",
+        agent_names=["agent1-business-tests"],
+        chat=fake_chat,
+        timeout_s=5.0,
     )
-    assert lint_rules.lint_source("arena/solver/tools.py", good_tools) == []
-    assert "L016-model-concurrency-env" in {
-        item["rule"] for item in lint_rules.lint_source("arena/config.py", "max_concurrency = 8\n")
-    }
-    good_cfg = (
-        'x = "ARENA_MODEL_MAX_CONCURRENCY"\ny = "ARENA_MODEL_INITIAL_CONCURRENCY"\n'
-        '_required_int(env, "ARENA_SOLVER_UID")\n'
+    assert len(results) == 1
+    assert results[0]["agent"] == "agent1-business-tests"
+    assert results[0]["pass"] is True
+    assert calls[0]["base_url"] == "http://127.0.0.1:9/v1"
+    assert calls[0]["timeout_s"] == 5.0
+
+    def failing_chat(messages: list[dict[str, str]], **kwargs: object) -> str:
+        raise ci_agents.AgentError("backend down")
+
+    failed = ci_agents.run_agents(
+        root,
+        base_url="http://127.0.0.1:9/v1",
+        api_key="test-key",
+        model="test-model",
+        agent_names=["agent2-rules-invariants"],
+        chat=failing_chat,
     )
-    assert lint_rules.lint_source("arena/config.py", good_cfg) == []
-    bad_iter = "for handle in self.active.values():\n    pass\n"
-    assert "L017-dict-iteration-snapshot" in {
-        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_iter)
-    }
-    good_iter = (
-        'env["HOME"] = str(workdir)\nenv["TMPDIR"] = str(tmp)\nuid = self.config.solver_uid + offset\n'
-        "_isolate_workdir(...)\nfor handle in list(self.active.values()):\n    pass\n"
+    assert failed[0]["pass"] is False
+    assert failed[0]["violations"][0]["rule"] == "agent_error"
+
+    for name in ("ARENA_MODEL_API_KEY", "ARENA_MODEL_API_KEY_FILE", "ARENA_MODEL_BASE_URL", "ARENA_MODEL_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    assert ci_agents.main(["--root", str(root)]) == 2
+    assert "missing model configuration" in capsys.readouterr().err
+    monkeypatch.setenv("ARENA_MODEL_API_KEY", "test-key")
+    monkeypatch.setenv("ARENA_MODEL_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("ARENA_MODEL_NAME", "test-model")
+    monkeypatch.setattr(
+        ci_agents,
+        "run_agents",
+        lambda *args, **kwargs: [{"agent": "a", "title": "t", "pass": True, "violations": []}],
     )
-    assert lint_rules.lint_source("arena/dispatcher/allocator.py", good_iter) == []
+    assert ci_agents.main(["--root", str(root)]) == 0
+    assert "[PASS] a (t)" in capsys.readouterr().out
 
 
-def test_lint_source_secret_scrub_and_initial_concurrency_rules() -> None:
-    bad_runner = 'token = "ARENA_SOLVER_TOKEN"\n'
-    assert "L018-runner-secret-scrub" in {
-        item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
-    }
-    good_runner = (
-        'BASE_ENV_KEYS = ("PATH",)\ndef _scrub_runtime_secrets():\n    pass\nARENA_SOLVER_TOKEN = 1\n'
-        'status = "unverified_completed"\nx = {"platform_confirmed": True}\n_secure_file(p)\np.chmod(0o711)\n'
+def test_mutation_test_collect_and_generate() -> None:
+    source = "def f(a, b):\n    return a < b and not a is None\n"
+    tree = ast.parse(source)
+    collector = mutation_test._Collector()
+    collector.visit(tree)
+    kinds = [kind for kind, _node in collector.nodes]
+    assert kinds.count("compare") == 2
+    assert kinds.count("boolop") == 1
+    assert kinds.count("not") == 1
+
+    mutants = mutation_test.generate_mutants("mod.py", source, limit=2)
+    assert [mutant.index for mutant in mutants] == [0, 1]
+    assert all(ast.parse(mutant.source) for mutant in mutants)
+    assert any("Lt -> GtE" in mutant.description for mutant in mutants)
+    assert mutation_test.generate_mutants("mod.py", "x = 1\n") == []
+
+    bool_tree = ast.parse("x = True\n")
+    bool_collector = mutation_test._Collector()
+    bool_collector.visit(bool_tree)
+    kind, node = bool_collector.nodes[0]
+    mutated_tree = mutation_test._Mutator(id(node), kind).visit(bool_tree)
+    ast.fix_missing_locations(mutated_tree)
+    assert ast.unparse(mutated_tree) == "x = False"
+
+
+def test_mutation_test_describe_and_targets() -> None:
+    tree = ast.parse("a < b and not c\nTrue\n")
+    collector = mutation_test._Collector()
+    collector.visit(tree)
+    descriptions = [mutation_test._describe(kind, node) for kind, node in collector.nodes]
+    assert descriptions[0] == "boolop -> Or"
+    assert "compare Lt -> GtE" in descriptions
+    assert "remove not" in descriptions
+    assert "constant True -> mutated" in descriptions
+    assert mutation_test._describe("other", tree) == "other"
+
+    targets = mutation_test.TARGETS
+    assert targets
+    assert "arena/config.py" in targets
+    assert "arena/runner.py" in targets
+    for module, test_specs in targets.items():
+        assert (mutation_test.ROOT / module).is_file(), module
+        assert test_specs
+        for spec in test_specs:
+            test_file = spec.split("::", 1)[0]
+            assert (mutation_test.ROOT / test_file).is_file(), spec
+    for retired in ("arena/dispatcher/llm.py", "arena/dispatcher/state.py", "arena/dispatcher/loop.py"):
+        assert retired not in targets
+
+
+def test_mutation_test_run_and_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "proj"
+    (root / "arena").mkdir(parents=True)
+    (root / "tests").mkdir()
+    (root / "arena" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "arena" / "mod.py").write_text("def positive(x):\n    return x > 0\n", encoding="utf-8")
+    (root / "tests" / "test_mod.py").write_text(
+        "from arena.mod import positive\n\ndef test_positive():\n    assert positive(1)\n",
+        encoding="utf-8",
     )
-    rules = {item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)}
-    assert "L018-runner-secret-scrub" not in rules
-    bad_alloc = 'env["HOME"] = "x"\nenv["TMPDIR"] = "y"\n'
-    assert "L018-runner-secret-scrub" in {
-        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", bad_alloc)
-    }
-    good_alloc = (
-        'env["HOME"] = "x"\nenv["TMPDIR"] = "y"\nuid = self.config.solver_uid + offset\n_isolate_workdir(...)\n'
+    (root / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\n',
+        encoding="utf-8",
     )
-    assert "L018-runner-secret-scrub" not in {
-        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/allocator.py", good_alloc)
-    }
-    assert "L018-runner-secret-scrub" in {
-        item["rule"] for item in lint_rules.lint_source("arena/config.py", "solver_uid = 1\n")
-    }
-    good_cfg2 = '_required_int(env, "ARENA_SOLVER_UID")\n'
-    assert "L018-runner-secret-scrub" not in {
-        item["rule"] for item in lint_rules.lint_source("arena/config.py", good_cfg2)
-    }
-    bad_cfg = 'x = "ARENA_MODEL_MAX_CONCURRENCY"\n'
-    rules = {item["rule"] for item in lint_rules.lint_source("arena/config.py", bad_cfg)}
-    assert "L019-model-initial-concurrency-env" in rules
-    good_cfg = (
-        'x = "ARENA_MODEL_MAX_CONCURRENCY"\ny = "ARENA_MODEL_INITIAL_CONCURRENCY"\n'
-        '_required_int(env, "ARENA_SOLVER_UID")\n'
+    monkeypatch.setattr(mutation_test, "TARGETS", {"arena/mod.py": ["tests/test_mod.py"]})
+    result = mutation_test.run_mutation_testing(root, threshold=0.0, limit_per_module=1, log=lambda _m: None)
+    assert result["total"] == 1
+    assert result["killed"] == 1
+    assert result["passed"] is True
+    assert result["modules"]["arena/mod.py"] == {"killed": 1, "survived": 0, "total": 1}
+
+    captured: dict[str, object] = {}
+
+    def fake_run(_root: Path, **kwargs: object) -> dict[str, object]:
+        captured.update(kwargs)
+        return {"score": 1.0, "killed": 1, "total": 1, "threshold": kwargs["threshold"], "passed": True}
+
+    monkeypatch.setattr(mutation_test, "run_mutation_testing", fake_run)
+    code = mutation_test.main(
+        ["--threshold", "0.5", "--limit-per-module", "1", "--timeout", "5", "--module", "arena/config.py"]
     )
-    assert lint_rules.lint_source("arena/config.py", good_cfg) == []
+    assert code == 0
+    assert captured["module_filter"] == ["arena/config.py"]
+    assert captured["threshold"] == 0.5
+    assert "mutation score: 100.0%" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as exc_info:
+        mutation_test.main(["--help"])
+    assert exc_info.value.code == 0
+    capsys.readouterr()
 
 
-def test_lint_source_ctr5_new_rules() -> None:
-    tools_good = (
-        'return ("read_graph",) + FINAL_TOOLS["reason"]\n'
-        'MID_TASK_TOOLS = ("declare_intent", "declare_intents")\n'
-        "target_info = 1\ndef _tool_target_info(self): pass\n"
-        "self._require_platform_completed()\nself._require_platform_completed()\n"
-    )
-    assert lint_rules.lint_source("arena/solver/tools.py", tools_good) == []
-    bad_tools = "def allowed_tools(self):\n    return COMMON_TOOLS\n"
-    rules = {item["rule"] for item in lint_rules.lint_source("arena/solver/tools.py", bad_tools)}
-    assert {"L020-reason-tool-restriction", "L021-mid-task-declare", "L022-target-info-tool"} <= rules
-    proxy_good = 'path == "/target"\ndef target_info(self, c): pass\n"not_started"\ngetattr(meta, "online", True)\n'
-    assert lint_rules.lint_source("arena/platform/proxy.py", proxy_good) == []
-    assert "L022-target-info-tool" in {
-        item["rule"] for item in lint_rules.lint_source("arena/platform/proxy.py", "x = 1\n")
-    }
-    gate_good = "_decrease_window_s = 5.0\nif now - self._last_decrease >= x: pass\n"
-    assert "L023-adaptive-limiter-debounce" not in {
-        item["rule"] for item in lint_rules.lint_source("arena/gateway.py", gate_good)
-    }
-    assert "L023-adaptive-limiter-debounce" in {
-        item["rule"] for item in lint_rules.lint_source("arena/gateway.py", "self.effective //= 2\n")
-    }
-    assert "L024-priority-model-client" in {
-        item["rule"] for item in lint_rules.lint_source("arena/runner.py", "ModelClient(x)\n")
-    }
-    good_worker = (
-        "reason_model_client = ModelClient(\n    x, priority=True\n)\n"
-        "_reason_graph_summary = 1\nif len(text) > 400: pass\n"
-    )
-    rules = {item["rule"] for item in lint_rules.lint_source("arena/solver/worker.py", good_worker)}
-    assert "L024-priority-model-client" not in rules and "L025-reason-summary-truncation" not in rules
-    bad_worker = "reason_model_client = ModelClient(x)\n_reason_graph_summary = 1\nif len(text) > 400: pass\n"
-    assert "L024-priority-model-client" in {
-        item["rule"] for item in lint_rules.lint_source("arena/solver/worker.py", bad_worker)
-    }
-    assert "L025-reason-summary-truncation" in {
-        item["rule"]
-        for item in lint_rules.lint_source(
-            "arena/solver/worker.py", "reason_model_client = ModelClient(x, priority=True)\n"
-        )
-    }
-    assert "L026-sticky-env-protection" in {
-        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", "def tick(self): pass\n")
-    }
-    assert "L026-sticky-env-protection" not in {
-        item["rule"]
-        for item in lint_rules.lint_source("arena/dispatcher/loop.py", "def _sticky_envs(self): pass\nhas_worker = 1\n")
-    }
+def test_preflight_valid_and_invalid_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _valid_env(tmp_path)
+    ok, messages, config = preflight.run_preflight(env, check_resources=False)
+    assert ok is True
+    assert config is not None
+    assert any("config ok" in message for message in messages)
+
+    missing = dict(env)
+    missing.pop("ARENA_SOLVER_API_BASE")
+    failed, failed_messages, failed_config = preflight.run_preflight(missing, check_resources=False)
+    assert failed is False
+    assert failed_config is None
+    assert any("config error" in message for message in failed_messages)
+
+    snapshot = SimpleNamespace(available_mb=1024.0, total_mb=2048.0, cpu_count=2, source="fake")
+    monkeypatch.setattr(preflight, "make_probe", lambda _mode: SimpleNamespace(snapshot=lambda: snapshot))
+    ok_resources, resource_messages, _config = preflight.run_preflight(env, check_resources=True)
+    assert ok_resources is True
+    assert any("resources: available_mb=1024" in message for message in resource_messages)
+
+    monkeypatch.setattr(preflight, "make_probe", lambda _mode: (_ for _ in ()).throw(RuntimeError("probe down")))
+    ok_broken, broken_messages, _config = preflight.run_preflight(env, check_resources=True)
+    assert ok_broken is True
+    assert any("resource probe failed: probe down" in message for message in broken_messages)
 
 
-def test_lint_dockerfile_toolchain_rule(tmp_path: Path) -> None:
-    from pathlib import Path as _P
+def test_preflight_check_config_and_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = load_env_config(_valid_env(tmp_path))
+    assert preflight.check_config(config) == []
+    bad = replace(config, run_mode="weird")
+    problems = preflight.check_config(bad)
+    assert problems and "unsupported run mode" in problems[0]
 
-    good = _P(tmp_path / "Dockerfile")
-    good.write_text(
-        "z3 sympy pycryptodome scapy jq sqlite3 hashcat john useradd ARENA_SOLVER_UID=1000\n", encoding="utf-8"
-    )
-    assert lint_rules.lint_repo(tmp_path) == []
-    good.write_text("FROM scratch\n", encoding="utf-8")
-    rules = {item["rule"] for item in lint_rules.lint_repo(tmp_path)}
-    assert "L027-image-ctf-toolchain" in rules
+    seen: list[bool] = []
 
+    def fake_preflight(*, check_resources: bool) -> tuple[bool, list[str], None]:
+        seen.append(check_resources)
+        return True, ["preflight ok"], None
 
-def test_lint_platform_token_and_unverified_completion_rules() -> None:
-    bad_arena = "headers = self._headers(True)\n"
-    assert "L028-platform-token-same-origin" in {
-        item["rule"] for item in lint_rules.lint_source("arena/platform/arena.py", bad_arena)
-    }
-    good_arena = "same_origin = True\nsame_host = False\nheaders = self._headers(True, include_auth=same_origin)\n"
-    assert "L028-platform-token-same-origin" not in {
-        item["rule"] for item in lint_rules.lint_source("arena/platform/arena.py", good_arena)
-    }
-    bad_runner = "status = graph_status\n"
-    assert "L029-unverified-completion" in {
-        item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
-    }
-    good_runner = 'status = "unverified_completed"\nx = {"platform_confirmed": True}\n_secure_file(p)\np.chmod(0o711)\n'
-    assert "L029-unverified-completion" not in {
-        item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)
-    }
+    monkeypatch.setattr(preflight, "run_preflight", fake_preflight)
+    assert preflight.main(["--no-resources"]) == 0
+    assert seen == [False]
+    assert "preflight ok" in capsys.readouterr().out
+
+    monkeypatch.setattr(preflight, "run_preflight", lambda *, check_resources: (False, ["bad config"], None))
+    assert preflight.main([]) == 2
+    assert "bad config" in capsys.readouterr().out
 
 
-def test_lint_offline_challenge_start_rules() -> None:
-    runner_bad = "if not challenge.online:\n    platform_client.start_env(code)\n"
-    assert "L030-offline-challenge-start" in {
-        item["rule"] for item in lint_rules.lint_source("arena/runner.py", runner_bad)
-    }
-    proxy_bad = "def submit(self): pass\n"
-    assert "L030-offline-challenge-start" in {
-        item["rule"] for item in lint_rules.lint_source("arena/platform/proxy.py", proxy_bad)
-    }
-    proxy_good = 'path == "/target"\ndef target_info(self, c): pass\n"not_started"\ngetattr(meta, "online", True)\n'
-    assert "L030-offline-challenge-start" not in {
-        item["rule"] for item in lint_rules.lint_source("arena/platform/proxy.py", proxy_good)
-    }
+def test_run_attempt_argument_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_env(monkeypatch, _valid_env(tmp_path))
+    captured: dict[str, object] = {}
+
+    def fake_runner(config: object, *, minutes: float | None, run_id: str | None, stop_event: object) -> dict:
+        captured.update({"config": config, "minutes": minutes, "run_id": run_id, "stop_event": stop_event})
+        return {"status": "completed"}
+
+    handlers: dict[int, object] = {}
+    oom_calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(run_attempt, "run_attempt", fake_runner)
+    monkeypatch.setattr(run_attempt, "set_oom_score_adj", lambda pid, value: oom_calls.append((pid, value)))
+    monkeypatch.setattr(run_attempt.signal, "signal", lambda sig, handler: handlers.setdefault(sig, handler))
+    custom_runs = tmp_path / "custom-runs"
+    code = run_attempt.main(["--minutes", "1.25", "--run-id", "run-7", "--runs-dir", str(custom_runs)])
+    assert code == 0
+    assert captured["minutes"] == 1.25
+    assert captured["run_id"] == "run-7"
+    config = captured["config"]
+    assert config.runs_dir == str(custom_runs)
+    assert oom_calls and oom_calls[0][1] == -500
+    assert set(handlers) == {signal.SIGTERM, signal.SIGINT}
+    assert isinstance(captured["stop_event"], object)
+    handlers[signal.SIGTERM](signal.SIGTERM, None)
+    assert captured["stop_event"].is_set()
+
+    monkeypatch.setattr(run_attempt, "run_attempt", lambda config, **kwargs: {"status": "failed"})
+    assert run_attempt.main([]) == 1
 
 
-def test_lint_run_artifact_permission_rule() -> None:
-    bad_runner = "runlog = _make_runlog(path)\n"
-    rules = {item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)}
-    assert "L031-run-artifact-permissions" in rules
-    good_runner = bad_runner + "_secure_file(path)\npath.chmod(0o711)\n"
-    assert "L031-run-artifact-permissions" not in {
-        item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)
-    }
-    bad_loop = "def tick(self): pass\n"
-    assert "L031-run-artifact-permissions" in {
-        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", bad_loop)
-    }
-    good_loop = "def tick(self): pass\npath.chmod(0o600)\n"
-    assert "L031-run-artifact-permissions" not in {
-        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", good_loop)
-    }
+def test_run_attempt_error_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_env(monkeypatch, _valid_env(tmp_path))
+    monkeypatch.setattr(run_attempt.signal, "signal", lambda sig, handler: None)
+    monkeypatch.setattr(run_attempt, "set_oom_score_adj", lambda pid, value: None)
+
+    def boom(config: object, **kwargs: object) -> dict:
+        raise RuntimeError("runner exploded")
+
+    monkeypatch.setattr(run_attempt, "run_attempt", boom)
+    assert run_attempt.main([]) == 1
+    captured = capsys.readouterr()
+    assert "starting competition agent:" in captured.out
+    assert "run failed: runner exploded" in captured.err
+
+    def bad_config() -> object:
+        raise ConfigError("missing config")
+
+    monkeypatch.setattr(run_attempt, "load_env_config", bad_config)
+    assert run_attempt.main([]) == 2
+    assert "config error: missing config" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc_info:
+        run_attempt.main(["--help"])
+    assert exc_info.value.code == 0
+    capsys.readouterr()

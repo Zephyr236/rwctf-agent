@@ -328,3 +328,14 @@ def test_create_project_bootstrap_disabled(tmp_path: Path) -> None:
         assert intent.status == "working"
     finally:
         store.close()
+
+
+def test_graph_store_secures_file_db_permissions(tmp_path: Path) -> None:
+    path = tmp_path / "g.db"
+    path.write_bytes(b"")
+    path.chmod(0o644)
+    store = GraphStore(path)
+    try:
+        assert (path.stat().st_mode & 0o777) == 0o600
+    finally:
+        store.close()

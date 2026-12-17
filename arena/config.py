@@ -1,6 +1,6 @@
 """环境配置：全部通过注入的环境变量读取，不写死环境相关数值（INV-13）。
 
-模型白名单、平台限额、凭据来源、运行模式与资源探测模式都属于环境变量。
+模型白名单、平台限额、凭据来源、任务超时、Dispatcher 并发与 Worker 配置都属于环境变量。
 """
 
 from __future__ import annotations
@@ -10,6 +10,8 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from arena.dispatcher.models import DispatchSettings, RuntimeConfig, TasksConfig, WorkerConfig
 
 RUN_MODES = ("local-interactive", "hosted")
 PROBE_MODES = ("host", "cgroup")
@@ -87,62 +89,22 @@ class Limits:
 
 
 @dataclass(frozen=True)
-class SolverConfig:
-    """solver 任务超时、心跳、轮数、后台任务数量等运行参数。"""
+class WorkerCliConfig:
+    """Worker CLI 进程内部工具参数（bash 自动转后台、后台 job 上限、最大轮数）。"""
 
-    bootstrap_timeout_s: float = 900.0
-    explore_timeout_s: float = 900.0
-    reason_timeout_s: float = 180.0
-    wrap_timeout_s: float = 180.0
-    heartbeat_interval_s: float = 15.0
     max_turns: int = 200
     bash_auto_bg_s: float = 45.0
     bash_max_timeout_s: float = 120.0
-    idle_backoff_s: float = 2.0
     jobs_limit: int = 4
 
     def validate(self) -> None:
-        for name in (
-            "bootstrap_timeout_s",
-            "explore_timeout_s",
-            "reason_timeout_s",
-            "wrap_timeout_s",
-            "heartbeat_interval_s",
-            "bash_auto_bg_s",
-            "bash_max_timeout_s",
-            "idle_backoff_s",
-        ):
-            if getattr(self, name) <= 0:
+        for name in ("bash_auto_bg_s", "bash_max_timeout_s"):
+            if float(getattr(self, name)) <= 0:
                 raise ConfigError(f"{name} must be positive")
         if self.max_turns < 1:
             raise ConfigError("max_turns must be at least 1")
         if self.jobs_limit < 1:
             raise ConfigError("jobs_limit must be at least 1")
-
-
-@dataclass(frozen=True)
-class DispatcherConfig:
-    """Dispatcher 周期与内存安全阀参数；memory/per_solver 默认 0 表示按实测动态计算。"""
-
-    interval_s: float = 75.0
-    model_timeout_s: float = 180.0
-    memory_reserve_mb: float = 0.0
-    per_solver_mb: float = 0.0
-    env_retry_s: float = 10.0
-    close_grace_s: float = 15.0
-    solver_uid: int | None = None
-    solver_gid: int | None = None
-
-    def validate(self) -> None:
-        for name in ("interval_s", "model_timeout_s", "env_retry_s", "close_grace_s"):
-            if getattr(self, name) <= 0:
-                raise ConfigError(f"{name} must be positive")
-        if self.memory_reserve_mb < 0 or self.per_solver_mb < 0:
-            raise ConfigError("memory reserve and per solver mb must not be negative (0 means auto)")
-        if self.solver_uid is not None and self.solver_uid <= 0:
-            raise ConfigError("solver_uid must be positive when set")
-        if self.solver_gid is not None and self.solver_gid <= 0:
-            raise ConfigError("solver_gid must be positive when set")
 
 
 @dataclass(frozen=True)
@@ -154,10 +116,16 @@ class EnvConfig:
     solver_token: str = field(repr=False)
     model: ModelConfig
     limits: Limits
+    tasks: TasksConfig
+    runtime: RuntimeConfig
+    worker: WorkerConfig
+    worker_cli: WorkerCliConfig = field(default_factory=WorkerCliConfig)
+    env_retry_s: float = 10.0
+    close_grace_s: float = 15.0
+    solver_uid: int | None = None
+    solver_gid: int | None = None
     resource_probe: str = "host"
     runs_dir: str = "runs"
-    solver: SolverConfig = field(default_factory=SolverConfig)
-    dispatcher: DispatcherConfig = field(default_factory=DispatcherConfig)
 
     def validate(self) -> None:
         if self.run_mode not in RUN_MODES:
@@ -170,10 +138,26 @@ class EnvConfig:
             raise ConfigError(f"unsupported resource probe {self.resource_probe!r}")
         if not self.runs_dir.strip():
             raise ConfigError("runs dir is empty")
+        if self.env_retry_s <= 0 or self.close_grace_s <= 0:
+            raise ConfigError("env retry/close grace must be positive")
+        if self.solver_uid is not None and self.solver_uid <= 0:
+            raise ConfigError("solver_uid must be positive when set")
+        if self.solver_gid is not None and self.solver_gid <= 0:
+            raise ConfigError("solver_gid must be positive when set")
         self.model.validate()
         self.limits.validate()
-        self.solver.validate()
-        self.dispatcher.validate()
+        self.worker_cli.validate()
+        try:
+            self.runtime.validate()
+            self.tasks.validate()
+            self.worker.validate()
+            DispatchSettings(runtime=self.runtime, tasks=self.tasks, workers=(self.worker,)).validate()
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+
+    def dispatch_settings(self, workers: tuple[WorkerConfig, ...] | None = None) -> DispatchSettings:
+        """构建 Dispatcher 运行配置（Worker 可带运行时环境覆盖）。"""
+        return DispatchSettings(runtime=self.runtime, tasks=self.tasks, workers=workers or (self.worker,))
 
     def public_view(self) -> dict[str, object]:
         return {
@@ -185,6 +169,18 @@ class EnvConfig:
                 "max_online_envs": self.limits.max_online_envs,
                 "env_duration_s": self.limits.env_duration_s,
                 "attempt_duration_s": self.limits.attempt_duration_s,
+            },
+            "runtime": {
+                "interval_s": self.runtime.interval_s,
+                "max_workers": self.runtime.max_workers,
+                "max_project_workers": self.runtime.max_project_workers,
+                "worker_healthcheck": self.runtime.worker_healthcheck,
+            },
+            "tasks": {
+                "bootstrap_timeout_s": self.tasks.bootstrap_timeout_s,
+                "reason_timeout_s": self.tasks.reason_timeout_s,
+                "explore_timeout_s": self.tasks.explore_timeout_s,
+                "reason_max_intents": self.tasks.reason_max_intents,
             },
             "resource_probe": self.resource_probe,
             "runs_dir": self.runs_dir,
@@ -275,6 +271,40 @@ def _required_int(environ: Mapping[str, str], name: str) -> int:
         raise ConfigError(f"{name} must be an integer") from exc
 
 
+def _load_runtime(env: Mapping[str, str], model: ModelConfig) -> RuntimeConfig:
+    max_workers = _int(env, "ARENA_MAX_WORKERS", model.max_concurrency)
+    return RuntimeConfig(
+        interval_s=_float(env, "ARENA_DISPATCH_INTERVAL_S", 3.0),
+        max_workers=max_workers,
+        max_running_projects=_int(env, "ARENA_MAX_RUNNING_PROJECTS", 0),
+        max_project_workers=_int(env, "ARENA_MAX_PROJECT_WORKERS", 4),
+        healthcheck_timeout_s=_float(env, "ARENA_HEALTHCHECK_TIMEOUT_S", 20.0),
+        worker_healthcheck=env.get("ARENA_WORKER_HEALTHCHECK", "startup_only").strip() or "startup_only",
+        prompt_group=env.get("ARENA_PROMPT_GROUP", "default").strip() or "default",
+    )
+
+
+def _load_tasks(env: Mapping[str, str]) -> TasksConfig:
+    wrap_default = _float(env, "ARENA_WRAP_TIMEOUT_S", 180.0)
+    return TasksConfig(
+        bootstrap_timeout_s=_float(env, "ARENA_BOOTSTRAP_TIMEOUT_S", 900.0),
+        bootstrap_conclude_timeout_s=_float(env, "ARENA_BOOTSTRAP_CONCLUDE_TIMEOUT_S", wrap_default),
+        reason_timeout_s=_float(env, "ARENA_REASON_TIMEOUT_S", 180.0),
+        reason_max_intents=_int(env, "ARENA_REASON_MAX_INTENTS", 3),
+        explore_timeout_s=_float(env, "ARENA_EXPLORE_TIMEOUT_S", 900.0),
+        explore_conclude_timeout_s=_float(env, "ARENA_EXPLORE_CONCLUDE_TIMEOUT_S", wrap_default),
+    )
+
+
+def _load_worker(env: Mapping[str, str], runtime: RuntimeConfig) -> WorkerConfig:
+    return WorkerConfig(
+        name=env.get("ARENA_WORKER_NAME", "arena-agent").strip() or "arena-agent",
+        type=env.get("ARENA_WORKER_TYPE", "agent_cli").strip() or "agent_cli",
+        max_running=_int(env, "ARENA_WORKER_MAX_RUNNING", runtime.max_workers),
+        priority=_int(env, "ARENA_WORKER_PRIORITY", 0),
+    )
+
+
 def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
     """从环境变量加载并校验配置；缺少必需项或校验失败时抛 ConfigError。"""
     env = os.environ if environ is None else environ
@@ -300,27 +330,14 @@ def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
         env_duration_s=_required_float(env, "ARENA_ENV_DURATION_S"),
         attempt_duration_s=_required_float(env, "ARENA_ATTEMPT_DURATION_S"),
     )
-    solver = SolverConfig(
-        bootstrap_timeout_s=_float(env, "ARENA_BOOTSTRAP_TIMEOUT_S", 900.0),
-        explore_timeout_s=_float(env, "ARENA_EXPLORE_TIMEOUT_S", 900.0),
-        reason_timeout_s=_float(env, "ARENA_REASON_TIMEOUT_S", 180.0),
-        wrap_timeout_s=_float(env, "ARENA_WRAP_TIMEOUT_S", 180.0),
-        heartbeat_interval_s=_float(env, "ARENA_HEARTBEAT_INTERVAL_S", 15.0),
+    runtime = _load_runtime(env, model)
+    tasks = _load_tasks(env)
+    worker = _load_worker(env, runtime)
+    worker_cli = WorkerCliConfig(
         max_turns=_int(env, "ARENA_MAX_TURNS", 200),
         bash_auto_bg_s=_float(env, "ARENA_BASH_AUTO_BG_S", 45.0),
         bash_max_timeout_s=_float(env, "ARENA_BASH_MAX_TIMEOUT_S", 120.0),
-        idle_backoff_s=_float(env, "ARENA_IDLE_BACKOFF_S", 2.0),
         jobs_limit=_int(env, "ARENA_JOBS_LIMIT", 4),
-    )
-    dispatcher = DispatcherConfig(
-        interval_s=_float(env, "ARENA_DISPATCH_INTERVAL_S", 75.0),
-        model_timeout_s=_float(env, "ARENA_DISPATCH_MODEL_TIMEOUT_S", 180.0),
-        memory_reserve_mb=_float(env, "ARENA_MEMORY_RESERVE_MB", 0.0),
-        per_solver_mb=_float(env, "ARENA_PER_SOLVER_MB", 0.0),
-        env_retry_s=_float(env, "ARENA_ENV_RETRY_S", 10.0),
-        close_grace_s=_float(env, "ARENA_CLOSE_GRACE_S", 15.0),
-        solver_uid=_required_int(env, "ARENA_SOLVER_UID"),
-        solver_gid=_optional_int(env, "ARENA_SOLVER_GID"),
     )
     config = EnvConfig(
         run_mode=env.get("ARENA_RUN_MODE", "local-interactive").strip(),
@@ -328,10 +345,16 @@ def load_env_config(environ: Mapping[str, str] | None = None) -> EnvConfig:
         solver_token=_secret(env, "ARENA_SOLVER_TOKEN", "ARENA_SOLVER_TOKEN_FILE"),
         model=model,
         limits=limits,
+        tasks=tasks,
+        runtime=runtime,
+        worker=worker,
+        worker_cli=worker_cli,
+        env_retry_s=_float(env, "ARENA_ENV_RETRY_S", 10.0),
+        close_grace_s=_float(env, "ARENA_CLOSE_GRACE_S", 15.0),
+        solver_uid=_required_int(env, "ARENA_SOLVER_UID"),
+        solver_gid=_optional_int(env, "ARENA_SOLVER_GID"),
         resource_probe=env.get("ARENA_RESOURCE_PROBE", "host").strip(),
         runs_dir=env.get("ARENA_RUNS_DIR", "runs").strip() or "runs",
-        solver=solver,
-        dispatcher=dispatcher,
     )
     config.validate()
     return config
