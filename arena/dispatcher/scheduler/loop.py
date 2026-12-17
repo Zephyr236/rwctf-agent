@@ -341,17 +341,19 @@ class DispatcherLoop:
         ]
 
     def _project_running_task_count(self, project_id: str) -> int:
-        return sum(1 for task in self.futures.values() if task.project_id == project_id)
+        return sum(1 for task in list(self.futures.values()) if task.project_id == project_id)
 
     def _project_running_explore_intents(self, project_id: str) -> set[str]:
         return {
             str(task.intent_id)
-            for task in self.futures.values()
+            for task in list(self.futures.values())
             if task.project_id == project_id and task.task_type == "explore" and task.intent_id is not None
         }
 
     def _project_has_running_bootstrap(self, project_id: str) -> bool:
-        return any(task.project_id == project_id and task.task_type == "bootstrap" for task in self.futures.values())
+        return any(
+            task.project_id == project_id and task.task_type == "bootstrap" for task in list(self.futures.values())
+        )
 
     def _is_bootstrap_intent(self, intent: dict[str, Any]) -> bool:
         return (
@@ -454,7 +456,7 @@ class DispatcherLoop:
 
     def _worker_counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
-        for task in self.futures.values():
+        for task in list(self.futures.values()):
             counts[task.worker_name] = counts.get(task.worker_name, 0) + 1
         return counts
 

@@ -34,6 +34,12 @@ TEST_FORBIDDEN_PATTERNS = [
 
 START_CALL_PATTERN = re.compile(r"['\"]/start['\"]|def start_env\(|client\.start_env\(")
 ENVCONTROL_DIRECT_ITER = re.compile(r"for\s+[^:\n]+?\s+in\s+self\._states\.(?:values|items)\(\)")
+LOOP_SHARED_ITER_PATTERN = re.compile(
+    r"for\s+[^:\n]+?\s+in\s+self\.(?:futures|reason_checkpoints)\.(?:values|items)\(\)"
+)
+LEGACY_MEMORY_GATE_PATTERN = re.compile(
+    r"_memory_allows|memory_view|ARENA_MEMORY_RESERVE_MB|ARENA_PER_SOLVER_MB|memory_reserve_mb|per_solver_mb"
+)
 BASE_ENV_KEYS = re.compile(r"BASE_ENV_KEYS(?:\s*:[^=\n]+)?\s*=\s*\(([^)]*)\)", re.S)
 
 LLM_FORBIDDEN_FILES = frozenset(
@@ -280,6 +286,30 @@ def _lint_dispatch_and_env_rules(relpath: str, text: str) -> list[dict[str, Any]
                     line,
                     "L017-dict-iteration-snapshot",
                     "iterate over a list() snapshot of shared env state",
+                )
+            )
+    if relpath == "arena/dispatcher/scheduler/loop.py":
+        direct_iter = LOOP_SHARED_ITER_PATTERN.search(text)
+        if direct_iter:
+            line = text[: direct_iter.start()].count("\n") + 1
+            violations.append(
+                _violation(
+                    relpath,
+                    line,
+                    "L017-dict-iteration-snapshot",
+                    "iterate over a list() snapshot of scheduler shared state",
+                )
+            )
+    if relpath.startswith("arena/"):
+        legacy = LEGACY_MEMORY_GATE_PATTERN.search(text)
+        if legacy:
+            line = text[: legacy.start()].count("\n") + 1
+            violations.append(
+                _violation(
+                    relpath,
+                    line,
+                    "L011-no-llm-dispatcher",
+                    "legacy allocator/memory-gate symbols must not reappear after Cairn refactor",
                 )
             )
     if relpath == "arena/runner.py" and "ARENA_SOLVER_TOKEN" in text:

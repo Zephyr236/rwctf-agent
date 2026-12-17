@@ -69,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--workdir", default=None)
     args = parser.parse_args(argv)
+    os.umask(0o077)
     workdir = Path(args.workdir) if args.workdir else Path.cwd()
     try:
         agent = build_agent(workdir, args.session_id)

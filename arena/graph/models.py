@@ -56,7 +56,7 @@ class Intent:
 
 @dataclass(frozen=True)
 class Hint:
-    """只追加的提示节点（solver 可写，供其他 solver 阅读）。"""
+    """只追加的提示节点（由 Dispatcher/envcontrol 自动写入，供 Worker 通过图快照读取）。"""
 
     id: str
     content: str

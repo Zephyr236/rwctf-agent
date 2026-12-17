@@ -77,6 +77,10 @@ def test_bash_error_and_stdin_like_failure(tmp_path: Path) -> None:
     tools = make_tools(tmp_path)
     err = json.loads(tools.execute("bash", {"command": "   "}))
     assert "command" in err["error"]
+    guarded = json.loads(tools.execute("bash", {"command": "cat /proc/1/environ"}))
+    assert "scope rules" in guarded["error"]
+    guarded2 = json.loads(tools.execute("bash", {"command": "ls /opt/arena"}))
+    assert "scope rules" in guarded2["error"]
     result = json.loads(tools.execute("bash", {"command": "echo err >&2; exit 3"}))
     assert result["exit_code"] == 3 and "err" in result["output"]
 

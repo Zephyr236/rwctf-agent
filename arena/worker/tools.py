@@ -14,6 +14,15 @@ from arena.platform.base import PlatformError
 from arena.platform.proxy import SubmitProxyClient
 
 MAX_TOOL_OUTPUT_CHARS = 12000
+FORBIDDEN_COMMAND_FRAGMENTS = (
+    "/proc/1",
+    "/opt/arena",
+    "169.254.169.254",
+    "10.201.0.0/24",
+    "10.201.0.%d",
+    "range(1, 255)",
+    "range(1,255)",
+)
 
 
 class ToolError(Exception):
@@ -145,6 +154,9 @@ class WorkerTools:
     def _tool_bash(self, command: str, timeout_s: float | None = None, background: bool = False) -> str:
         """运行 bash；超过自动转后台时限则返回 job_id；后台数量达上限时杀掉并返回输出。"""
         command = self._require_str(command, "command")
+        for fragment in FORBIDDEN_COMMAND_FRAGMENTS:
+            if fragment in command:
+                raise ToolError("command violates competition scope rules")
         if timeout_s is not None and (not isinstance(timeout_s, (int, float)) or timeout_s <= 0):
             raise ToolError("timeout_s must be a positive number")
         self.jobs_dir.mkdir(parents=True, exist_ok=True)

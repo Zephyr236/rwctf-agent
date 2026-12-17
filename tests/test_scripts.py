@@ -101,6 +101,15 @@ def test_lint_source_new_regression_rules() -> None:
         False,
     )
     _check("arena/runner.py", "for rec in self._states.values():\n    pass\n", l017, False)
+    _check(loop_path, "for task in self.futures.values():\n    pass\n", l017, True)
+    _check(loop_path, "for task in self.reason_checkpoints.items():\n    pass\n", l017, True)
+    _check(
+        loop_path,
+        "for task in list(self.futures.values()):\n    pass\n"
+        "for task in list(self.reason_checkpoints.items()):\n    pass\n",
+        l017,
+        False,
+    )
 
 
 def test_lint_source_worker_isolation_and_secret_rules() -> None:
@@ -270,6 +279,9 @@ def test_lint_no_llm_dispatcher_rule() -> None:
         _check(relpath, "client = ModelClient()\n", rule, True)
         _check(relpath, "value = model_client\n", rule, True)
     _check("arena/worker/agent.py", "client = ModelClient()\n", rule, False)
+    _check("arena/config.py", "ARENA_MEMORY_RESERVE_MB = 1\n", rule, True)
+    _check("arena/dispatcher/scheduler/loop.py", "def _memory_allows(): pass\n", rule, True)
+    _check("arena/config.py", "ARENA_MAX_WORKERS = 1\n", rule, False)
 
 
 def test_lint_env_slot_stability_rule() -> None:

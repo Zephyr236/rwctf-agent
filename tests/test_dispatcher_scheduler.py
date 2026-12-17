@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from arena.dispatcher.models import DispatchSettings, RuntimeConfig, TasksConfig, WorkerConfig
+from arena.dispatcher.models import DispatchSettings, ReasonCheckpoint, RuntimeConfig, TasksConfig, WorkerConfig
 from arena.dispatcher.runtime.workspace import ProjectWorkspace
 from arena.dispatcher.scheduler.loop import DispatcherLoop
 from arena.dispatcher.scheduler.worker_select import choose_worker
@@ -147,22 +147,44 @@ def test_reason_dispatch_intents_noop_complete_and_checkpoint(tmp_path: Path, se
         assert any(payload["task"] == "explore" for name, payload in events if name == "task_dispatched")
         settle(loop)
 
-        # 有 open intent 时 reason 可返回 noop。
+        # 有 open intent 时 reason 可返回 noop（max_project_workers=1 确保只派发 reason，不并发 explore）。
         client.create_project("c2", "C2", "origin text", "goal text", bootstrap_enabled=False)
         seed_intent = client.create_intent("c2", ["origin"], "waiting", "tester")
-        summaries = client.list_projects()
-        loop._initialize_reason_checkpoints(summaries)
-        client.add_hint("c2", "new situation", "tester")
-        step(loop)
-        assert any(
-            payload["task"] == "reason" and payload["project"] == "c2"
-            for name, payload in events
-            if name == "task_dispatched"
+        runtime_one = RuntimeConfig(
+            interval_s=0.05,
+            max_workers=1,
+            max_running_projects=1,
+            max_project_workers=1,
+            worker_healthcheck="disabled",
         )
-        # mock 默认 reason 输出 data:{}，在 open intents 非空时合法（noop）。
-        settle(loop)
-        assert client.get_project("c2")["intents"][0]["description"] in ("waiting", "next one")
-        assert seed_intent["id"] in {item["id"] for item in client.get_project("c2")["intents"]}
+        loop_noop, events_noop = make_loop(tmp_path, client, runtime=runtime_one)
+        try:
+            loop_noop._initialize_reason_checkpoints(client.list_projects())
+            client.add_hint("c2", "new situation", "tester")
+            # 先把其他项目标记完成，避免干扰 c2 的 reason 派发。
+            for other in ("c1",):
+                if client.get_project(other)["project"]["status"] == "active":
+                    client.complete_project(other, ["origin"], "done", "admin")
+            step(loop_noop)
+            assert any(
+                payload["task"] == "reason" and payload["project"] == "c2"
+                for name, payload in events_noop
+                if name == "task_dispatched"
+            )
+            settle(loop_noop)
+            detail_c2 = client.get_project("c2")
+            assert [item["id"] for item in detail_c2["intents"]] == [seed_intent["id"]]
+            assert len(detail_c2["facts"]) == 2
+            assert detail_c2["project"]["status"] == "active"
+            assert any(
+                name == "task_finished"
+                and payload["project"] == "c2"
+                and payload["task"] == "reason"
+                and payload["outcome"] == "success"
+                for name, payload in events_noop
+            )
+        finally:
+            loop_noop.close()
     finally:
         loop.close()
 
@@ -335,9 +357,6 @@ def test_reason_trigger_and_project_state_helpers(tmp_path: Path, service) -> No
         assert loop._is_initial_project(project) is True
         assert loop._project_requires_bootstrap(project) is True
         assert loop._reason_trigger(project) == "initial"
-        loop.reason_checkpoints["p"] = checkpoint = loop.reason_checkpoints.get("p") or None
-        from arena.dispatcher.models import ReasonCheckpoint
-
         loop.reason_checkpoints["p"] = ReasonCheckpoint(fact_count=2, hint_count=0, open_intent_count=1)
         assert loop._reason_trigger(project) == "open_intents:1->0"
         project["facts"].append({"id": "f001", "description": "f"})
@@ -347,7 +366,8 @@ def test_reason_trigger_and_project_state_helpers(tmp_path: Path, service) -> No
         project["intents"].append({"id": "i001", "to": None, "worker": None})
         loop.reason_checkpoints["p"] = ReasonCheckpoint(fact_count=3, hint_count=1, open_intent_count=1)
         assert loop._reason_trigger(project) is None
-        assert checkpoint is None
+        project["facts"].append({"id": "f002", "description": "f2"})
+        assert loop._reason_trigger(project) == "facts:3->4"
 
         bootstrap_intent = {
             "id": "i000",
@@ -499,30 +519,66 @@ def test_server_settings_validation(tmp_path: Path, service) -> None:
 
 def test_dispatch_limits_max_workers_projects_and_project_workers(tmp_path: Path, service) -> None:
     client, _store = service
-    client.create_project("a", "A", "o", "g")
-    client.create_project("b", "B", "o", "g")
-    runtime = RuntimeConfig(
+    slow_env = {"MOCK_BOOTSTRAP_DELAY": "5"}
+
+    # 1) max_workers=1 limits total concurrently dispatched tasks across two ready projects.
+    client.create_project("wa", "WA", "o", "g")
+    client.create_project("wb", "WB", "o", "g")
+    runtime_w = RuntimeConfig(
         interval_s=0.05,
         max_workers=1,
+        max_running_projects=5,
+        max_project_workers=5,
+        worker_healthcheck="disabled",
+    )
+    loop_w, _ = make_loop(tmp_path, client, worker_env=slow_env, runtime=runtime_w)
+    try:
+        step(loop_w)
+        assert len(loop_w.futures) == 1
+        step(loop_w)
+        assert len(loop_w.futures) == 1
+    finally:
+        loop_w.close()
+    client.complete_project("wa", ["origin"], "done", "admin")
+    client.complete_project("wb", ["origin"], "done", "admin")
+
+    # 2) max_running_projects=1 admits only one active project at a time.
+    client.create_project("ra", "RA", "o", "g")
+    client.create_project("rb", "RB", "o", "g")
+    runtime_r = RuntimeConfig(
+        interval_s=0.05,
+        max_workers=5,
         max_running_projects=1,
+        max_project_workers=5,
+        worker_healthcheck="disabled",
+    )
+    loop_r, _ = make_loop(tmp_path, client, worker_env=slow_env, runtime=runtime_r)
+    try:
+        step(loop_r)
+        assert len(loop_r.futures) == 1
+        assert len(loop_r.runtime_project_ids) == 1
+    finally:
+        loop_r.close()
+    client.complete_project("ra", ["origin"], "done", "admin")
+    client.complete_project("rb", ["origin"], "done", "admin")
+
+    # 3) max_project_workers=1 limits concurrent tasks within one project (two unclaimed intents).
+    client.create_project("pa", "PA", "o", "g", bootstrap_enabled=False)
+    client.create_intent("pa", ["origin"], "probe one", "tester")
+    client.create_intent("pa", ["origin"], "probe two", "tester")
+    runtime_p = RuntimeConfig(
+        interval_s=0.05,
+        max_workers=5,
+        max_running_projects=5,
         max_project_workers=1,
         worker_healthcheck="disabled",
     )
-    loop, _ = make_loop(tmp_path, client, runtime=runtime)
+    loop_p, _ = make_loop(tmp_path, client, runtime=runtime_p)
     try:
-        step(loop)
-        assert len(loop.futures) == 1
-        assert len(loop.runtime_project_ids) == 1
-        # max_workers reached -> no more dispatch
-        step(loop)
-        assert len(loop.futures) == 1
-        settle(loop)
-        # after completion, runtime project removed from active ids
-        summaries = client.list_projects()
-        loop._refresh_runtime_projects(summaries)
-        assert loop.runtime_project_ids <= {s["id"] for s in summaries if s["status"] == "active"}
+        step(loop_p)
+        assert len(loop_p.futures) == 1
     finally:
-        loop.close()
+        loop_p.close()
 
 
 def test_cancel_inactive_task_and_shutdown(tmp_path: Path, service) -> None:
