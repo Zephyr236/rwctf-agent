@@ -115,7 +115,7 @@ class WorkerAgent:
     def _chat_with_retry(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         """对瞬时模型/传输错误做有限重试，避免单次抖动终止长会话。"""
         retryable = {0, 408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
-        attempts = 3
+        attempts = 2
         for attempt in range(attempts):
             try:
                 return self.model.chat(

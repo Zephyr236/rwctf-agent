@@ -221,3 +221,51 @@ def test_dispatcher_reconciles_platform_completion_and_cancels_running_solver(tm
         loop.close()
         server.stop()
         store.close()
+
+
+def test_env_rotation_fairness_covers_never_held_online_projects(tmp_path: Path) -> None:
+    store, server, client = make_service()
+    for code in ("b", "c", "d"):
+        client.create_project(code, code.upper(), "o", "g")
+    backend = ProjectWorkspace(tmp_path / "ws")
+
+    class FakeEnv:
+        max_online = 1
+
+        def reconcile(self, desired):
+            self.last = list(desired)
+
+        def state_view(self):
+            return {code: {"status": "ready"} for code in ("p1", "b", "c", "d")}
+
+    env = FakeEnv()
+    now = [0.0]
+    settings = make_settings()
+    from dataclasses import replace as _replace
+
+    settings = _replace(settings, runtime=_replace(settings.runtime, env_slot_max_s=10.0))
+    loop = DispatcherLoop(
+        settings=settings,
+        client=client,
+        backend=backend,
+        confirm_complete=lambda _c: False,
+        env_controller=env,
+        online_codes=("p1", "b", "c", "d"),
+        log=lambda _m: None,
+        clock=lambda: now[0],
+    )
+    summaries = client.list_projects()
+    try:
+        loop._reconcile_envs(summaries)
+        assert loop._env_holders == ["p1"]
+        for step, expected in enumerate(("b", "c", "d"), start=1):
+            now[0] = step * 10.0
+            loop._reconcile_envs(summaries)
+            assert loop._env_holders == [expected]
+        now[0] = 40.0
+        loop._reconcile_envs(summaries)
+        assert loop._env_holders == ["p1"]
+    finally:
+        loop.close()
+        server.stop()
+        store.close()

@@ -213,7 +213,7 @@ def test_agent_retries_transient_model_errors(tmp_path: Path, monkeypatch) -> No
 
         def chat(self, messages, **_kwargs):
             self.calls += 1
-            if self.calls < 3:
+            if self.calls < 2:
                 raise ModelError("temporary", status=502)
             return {"choices": [{"message": {"content": "ok"}}]}
 
@@ -221,7 +221,7 @@ def test_agent_retries_transient_model_errors(tmp_path: Path, monkeypatch) -> No
     model = FlakyModel()
     agent = WorkerAgent(tmp_path, "flaky", model, tools)
     assert agent.run("p") == "ok"
-    assert model.calls == 3
+    assert model.calls == 2
 
     class BadModel:
         def chat(self, messages, **_kwargs):

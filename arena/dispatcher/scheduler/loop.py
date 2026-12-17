@@ -64,6 +64,7 @@ class DispatcherLoop:
         self.futures: dict[Future[str], RunningTask] = {}
         self.reason_checkpoints: dict[str, ReasonCheckpoint] = {}
         self._env_hold_started: dict[str, float] = {}
+        self._env_last_held: dict[str, float] = {}
         self._solver_retry_after: dict[str, float] = {}
         self._last_platform_check: dict[str, float] = {}
         self.runtime_project_ids: set[str] = set()
@@ -260,6 +261,14 @@ class DispatcherLoop:
                     "cancelling running task project=%s task=%s reason=%s", task.project_id, task.task_type, reason
                 )
 
+    def _pick_env_candidate(self, candidates: list[str]) -> str:
+        """选择最久未持有环境的候选在线题（从未持有优先），同分按配置顺序。"""
+        order = {code: index for index, code in enumerate(self.online_codes)}
+        return min(
+            candidates,
+            key=lambda code: (self._env_last_held.get(code, float("-inf")), order.get(code, 0)),
+        )
+
     def _reconcile_envs(self, summaries: list[dict[str, Any]]) -> None:
         if self.env_controller is None:
             self._env_ready_codes = set(self._online_set)
@@ -285,18 +294,21 @@ class DispatcherLoop:
                     continue
                 holders.remove(code)
                 self._env_hold_started.pop(code, None)
+                self._env_last_held[code] = now
                 rotated_out.append(code)
-                new_code = pending.pop(0)
+                new_code = self._pick_env_candidate(pending)
+                pending.remove(new_code)
                 holders.append(new_code)
                 self._env_hold_started[new_code] = now
             for code in rotated_out:
                 self._cancel_project_tasks(code, "env_rotated")
-        for code in active_online:
-            if len(holders) >= max_online:
+        while len(holders) < max_online:
+            candidates = [code for code in active_online if code not in holders]
+            if not candidates:
                 break
-            if code not in holders:
-                holders.append(code)
-                self._env_hold_started.setdefault(code, now)
+            new_code = self._pick_env_candidate(candidates)
+            holders.append(new_code)
+            self._env_hold_started.setdefault(new_code, now)
         self._env_holders = holders
         self.env_controller.reconcile(holders)
         view = self.env_controller.state_view()
