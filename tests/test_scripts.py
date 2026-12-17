@@ -195,6 +195,15 @@ def test_lint_source_prompt_contract_rules() -> None:
         actual = (ROOT / relpath).read_text(encoding="utf-8")
         _check(relpath, actual, rule, False)
     _check(prefix + "other.md", "# empty\n", rule, False)
+    common_path = "arena/dispatcher/tasks/common.py"
+    common_good = "def write_graph_snapshot_reference():\n    write_text_file(x)\n    return graph_yaml\n"
+    _check(common_path, common_good, rule, False)
+    _check(common_path, "def write_graph_snapshot_reference():\n    write_text_file(x)\n", rule, True)
+    _check(common_path, "def write_graph_snapshot_reference():\n    return graph_yaml\n", rule, True)
+    _check("arena/dispatcher/tasks/reason.py", "x = write_graph_snapshot_reference(...)\n", rule, False)
+    _check("arena/dispatcher/tasks/reason.py", "x = 1\n", rule, True)
+    _check("arena/dispatcher/tasks/explore.py", "x = write_graph_snapshot_reference(...)\n", rule, False)
+    _check("arena/dispatcher/tasks/explore.py", "x = 1\n", rule, True)
 
 
 def test_lint_source_model_env_rules() -> None:
@@ -249,6 +258,11 @@ def test_lint_source_contract_rule() -> None:
     _check(reason_path, reason_good, rule, False)
     _check(reason_path, "try:\n    pass\nfinally:\n    pass\n", rule, True)
     _check(reason_path, "best_effort_release_reason(client, p, w)\n", rule, True)
+    cli_path = "arena/dispatcher/workers/adapters/agent_cli.py"
+    cli_good = 'argv = ["--session-id", s, "--resume"]\ndef build_conclude():\n    pass\n'
+    _check(cli_path, cli_good, rule, False)
+    _check(cli_path, 'argv = ["--session-id", s]\ndef build_conclude():\n    pass\n', rule, True)
+    _check(cli_path, 'argv = ["--resume"]\ndef build_conclude():\n    pass\n', rule, True)
 
 
 def test_lint_source_target_info_rule() -> None:

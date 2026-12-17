@@ -337,13 +337,24 @@ def test_adaptive_limiter_aimd_and_priority_slots(upstream: FakeUpstream) -> Non
 
     limiter = AdaptiveLimiter(4, initial=2)
     assert limiter.effective == 2
-    # effective=2 时普通请求只能占用 1 个槽位（为 priority 预留 1 个）。
+    # effective=2 时普通请求只能占用 1 个槽位（为 priority 预留 1 个）：
+    # 第二个普通请求必须阻塞，priority 请求仍可拿到保留槽位。
     limiter.acquire(False)
     assert limiter._active == 1
+    acquired_second: list[bool] = []
+    second = threading.Thread(target=lambda: (limiter.acquire(False), acquired_second.append(True)), daemon=True)
+    second.start()
+    time.sleep(0.1)
+    assert limiter._active == 1 and not acquired_second
     limiter.acquire(True)
     assert limiter._active == 2
     limiter.release(True)
+    assert limiter._active == 1 and not acquired_second
     limiter.release(False)
+    second.join(timeout=2)
+    assert acquired_second and limiter._active == 1
+    limiter.release(False)
+    assert limiter._active == 0
     for _ in range(2):
         limiter.record_success()
     assert limiter.effective == 3

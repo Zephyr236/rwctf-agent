@@ -97,7 +97,7 @@ Dispatcher 是**确定性调度器**：调度循环（`DispatcherLoop`）不调�
 - 图快照不再直接嵌入大段文本：Dispatcher 将 YAML 快照写入当前项目工作区的
   `.arena/graphs/<phase>-<id>/graph.yaml`，prompt 中给出该文件路径并要求 Worker 读取后作为 Graph 快照使用。
 - 工作区隔离：每道题一个项目工作区（`workspaces/<challenge>/`），同一题的多个 Worker 共享该题工作区，
-  不同题之间不共享；当注入 `ARENA_SOLVER_UID` 时每个项目分配唯一 uid/gid（`solver_uid + offset`），
+  不同题之间不共享；`ARENA_SOLVER_UID` 为必需注入配置，每个项目分配唯一 uid/gid（`solver_uid + offset`），
   `HOME` 与 `TMPDIR` 强制指向该工作区。题面 `challenge.md` 与附件在暂存阶段写入 `files/` 并归属该项目 uid。
 - 不放弃：没解出来就持续探索，直到任务超时/失败被回收、项目完成、attempt 截止或 Dispatcher 取消。
 

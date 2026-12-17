@@ -36,7 +36,10 @@ class WorkerDriver(abc.ABC):
 
     @abc.abstractmethod
     def build_execute(self, worker: WorkerConfig, prompt: str, session: str | None) -> DriverResult:
-        """构造主阶段执行命令；session 为 prepare_session() 返回的会话 id（可为 None），返回 argv/env。"""
+        """构造主阶段执行命令；session 为 prepare_session() 返回的会话 id，可为 None。
+
+        需要会话的 driver 在 session 缺失时应抛 ValueError；返回 DriverResult(argv/env)。
+        """
         raise NotImplementedError
 
     @abc.abstractmethod

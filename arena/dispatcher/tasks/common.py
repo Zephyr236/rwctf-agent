@@ -12,6 +12,8 @@ from arena.dispatcher.runtime.process import ProcessResult
 from arena.dispatcher.runtime.workspace import ProjectWorkspace
 from arena.graph.client import ApiResult
 
+# 任务到达超时被终止后，额外留给 process.communicate 回收子进程/刷新输出流的宽限秒数，
+# 避免任务主超时与进程回收在同一时刻触发。
 PROCESS_COMMUNICATE_GRACE_SECONDS = 15
 LOG_PREVIEW_LIMIT = 1200
 LOG = logging.getLogger(__name__)

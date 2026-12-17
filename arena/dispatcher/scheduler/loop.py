@@ -32,10 +32,6 @@ from arena.graph.client import GraphClient
 from arena.graph.store import BOOTSTRAP_CREATOR, BOOTSTRAP_DESCRIPTION, GraphError
 
 LOG = logging.getLogger(__name__)
-# Worker 短暂冷却：健康检查失败对整个 Worker 生效（unhealthy），任务被拒绝则只作用于
-# (project, task_type, worker) 组合（rejected），冷却 5 秒后允许下一次调度重试。
-UNHEALTHY_RETRY_AFTER_SECONDS = 5.0
-REJECTED_RETRY_AFTER_SECONDS = 5.0
 
 
 class DispatcherLoop:
@@ -196,12 +192,12 @@ class DispatcherLoop:
             {"project": task.project_id, "task": task.task_type, "worker": task.worker_name, "outcome": outcome},
         )
         if outcome == "unhealthy":
-            self.worker_unhealthy_until[task.worker_name] = self.clock() + UNHEALTHY_RETRY_AFTER_SECONDS
+            self.worker_unhealthy_until[task.worker_name] = self.clock() + self.settings.runtime.unhealthy_retry_s
         else:
             self.worker_unhealthy_until.pop(task.worker_name, None)
         key = (task.project_id, task.task_type, task.worker_name)
         if outcome == "rejected":
-            self.worker_rejected_until[key] = self.clock() + REJECTED_RETRY_AFTER_SECONDS
+            self.worker_rejected_until[key] = self.clock() + self.settings.runtime.rejected_retry_s
         else:
             self.worker_rejected_until.pop(key, None)
         if outcome == "success" and task.task_type == "reason":

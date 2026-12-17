@@ -29,6 +29,8 @@ DEFAULT_OUTPUTS: dict[str, str] = {
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Mock worker")
     parser.add_argument("--prompt", default="")
+    parser.add_argument("--session-id", default="")
+    parser.add_argument("--resume", action="store_true")
     parser.parse_args(argv)
     phase = os.environ.get("ARENA_TASK_PHASE", "").upper()
     delay_raw = os.environ.get(f"MOCK_{phase}_DELAY", "0") if phase else "0"

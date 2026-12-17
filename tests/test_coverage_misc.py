@@ -189,7 +189,10 @@ def test_drivers_and_health(monkeypatch) -> None:
     assert mock.check_health(worker, timeout=1).ok is True
     res = mock.build_execute(worker, "p", "s")
     assert isinstance(res, DriverResult) and res.session == "s" and res.argv[1].endswith("mock_worker.py")
-    assert mock.build_conclude(worker, "p", "s") == mock._argv(worker, "p")
+    conclude_argv = mock.build_conclude(worker, "p", "s")
+    assert conclude_argv == mock._argv(worker, "p", "s", resume=True)
+    assert "--resume" in conclude_argv and "--resume" not in res.argv
+    assert conclude_argv[conclude_argv.index("--session-id") + 1] == "s"
     assert mock.prepare_session() and mock.extract_response_text("out", "") == "out"
     assert mock.extract_session("s", "", "") == "s"
 

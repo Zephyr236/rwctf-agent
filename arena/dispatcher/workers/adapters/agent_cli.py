@@ -21,6 +21,7 @@ class AgentCliDriver(SeedSessionDriver):
         return http_ping_health(gateway, timeout)
 
     def build_execute(self, worker: WorkerConfig, prompt: str, session: str | None) -> DriverResult:
+        """构造主阶段命令；AgentCliDriver 必须带 session（由 prepare_session 生成），缺失时抛 ValueError。"""
         if not session:
             raise ValueError("session is required")
         argv = [
@@ -35,6 +36,7 @@ class AgentCliDriver(SeedSessionDriver):
         return DriverResult(argv=argv, session=session)
 
     def build_conclude(self, worker: WorkerConfig, prompt: str, session: str) -> list[str]:
+        """构造收尾命令：复用同一 --session-id 并追加 --resume 继续原会话。"""
         return [
             sys.executable,
             "-m",

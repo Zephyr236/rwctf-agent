@@ -281,6 +281,8 @@ def _load_runtime(env: Mapping[str, str], model: ModelConfig) -> RuntimeConfig:
         healthcheck_timeout_s=_float(env, "ARENA_HEALTHCHECK_TIMEOUT_S", 20.0),
         worker_healthcheck=env.get("ARENA_WORKER_HEALTHCHECK", "startup_only").strip() or "startup_only",
         prompt_group=env.get("ARENA_PROMPT_GROUP", "default").strip() or "default",
+        unhealthy_retry_s=_float(env, "ARENA_UNHEALTHY_RETRY_S", 5.0),
+        rejected_retry_s=_float(env, "ARENA_REJECTED_RETRY_S", 5.0),
     )
 
 

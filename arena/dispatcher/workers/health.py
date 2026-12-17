@@ -27,6 +27,7 @@ def gateway_health_url(gateway_url: str) -> str:
 def http_ping_health(gateway_url: str, timeout: float) -> HealthResult:
     """GET 本地网关 /health；2xx 视为健康。"""
     url = gateway_health_url(gateway_url)
+    # 本地网关 health 探测必须显式绕过环境代理（进程可能注入了指向平台 SOCKS5 的代理变量）。
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     request = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
     try:

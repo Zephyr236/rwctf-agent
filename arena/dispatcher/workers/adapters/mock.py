@@ -18,12 +18,19 @@ class MockDriver(SeedSessionDriver):
     def check_health(self, worker: WorkerConfig, *, timeout: float) -> HealthResult:
         return HealthResult(ok=True, status=200)
 
-    def _argv(self, worker: WorkerConfig, prompt: str) -> list[str]:
+    def _argv(
+        self, worker: WorkerConfig, prompt: str, session: str | None = None, *, resume: bool = False
+    ) -> list[str]:
         script = Path(__file__).resolve().parent.parent / "mock_worker.py"
-        return [sys.executable, str(script), "--prompt", prompt]
+        argv = [sys.executable, str(script), "--prompt", prompt]
+        if session:
+            argv.extend(["--session-id", session])
+        if resume:
+            argv.append("--resume")
+        return argv
 
     def build_execute(self, worker: WorkerConfig, prompt: str, session: str | None) -> DriverResult:
-        return DriverResult(argv=self._argv(worker, prompt), session=session)
+        return DriverResult(argv=self._argv(worker, prompt, session), session=session)
 
     def build_conclude(self, worker: WorkerConfig, prompt: str, session: str) -> list[str]:
-        return self._argv(worker, prompt)
+        return self._argv(worker, prompt, session, resume=True)

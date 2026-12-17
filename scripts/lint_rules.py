@@ -461,6 +461,45 @@ def _lint_worker_and_component_rules(relpath: str, text: str, lines: list[str]) 
             ("finally:", "best_effort_release_reason"),
             "reason worker must release its lease in finally",
         )
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L025-prompt-contract-placeholders",
+            text,
+            ("write_graph_snapshot_reference",),
+            "reason prompt must render the graph snapshot via the shared helper",
+        )
+    if relpath == "arena/dispatcher/tasks/explore.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L025-prompt-contract-placeholders",
+            text,
+            ("write_graph_snapshot_reference",),
+            "explore prompt must render the graph snapshot via the shared helper",
+        )
+    if relpath == "arena/dispatcher/tasks/common.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L025-prompt-contract-placeholders",
+            text,
+            ("write_graph_snapshot_reference", "write_text_file", "return graph_yaml"),
+            "graph snapshot helper must archive to workspace and return inline YAML for prompts",
+        )
+    if relpath == "arena/dispatcher/workers/adapters/agent_cli.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L021-contract-validation",
+            text,
+            ("--session-id", "--resume", "build_conclude"),
+            "agent_cli conclude must reuse the same session id with --resume",
+        )
     if relpath == "arena/gateway.py":
         _append_missing(
             violations,

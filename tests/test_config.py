@@ -178,6 +178,8 @@ def test_cairn_dispatcher_settings_from_env(tmp_path: Path) -> None:
         ARENA_MAX_RUNNING_PROJECTS="5",
         ARENA_MAX_PROJECT_WORKERS="3",
         ARENA_WORKER_HEALTHCHECK="disabled",
+        ARENA_UNHEALTHY_RETRY_S="7",
+        ARENA_REJECTED_RETRY_S="3",
         ARENA_WORKER_NAME="w1",
         ARENA_WORKER_MAX_RUNNING="5",
         ARENA_REASON_MAX_INTENTS="2",
@@ -190,6 +192,8 @@ def test_cairn_dispatcher_settings_from_env(tmp_path: Path) -> None:
     assert cfg.runtime.max_running_projects == 5
     assert cfg.runtime.max_project_workers == 3
     assert cfg.runtime.worker_healthcheck == "disabled"
+    assert cfg.runtime.unhealthy_retry_s == 7.0
+    assert cfg.runtime.rejected_retry_s == 3.0
     assert cfg.worker.name == "w1"
     assert cfg.worker.max_running == 5
     assert cfg.tasks.reason_max_intents == 2
@@ -205,6 +209,8 @@ def test_cairn_dispatcher_settings_from_env(tmp_path: Path) -> None:
         {"ARENA_REASON_MAX_INTENTS": "0"},
         {"ARENA_MAX_RUNNING_PROJECTS": "-1"},
         {"ARENA_BOOTSTRAP_CONCLUDE_TIMEOUT_S": "0"},
+        {"ARENA_UNHEALTHY_RETRY_S": "0"},
+        {"ARENA_REJECTED_RETRY_S": "-1"},
     ):
         with pytest.raises(ConfigError):
             load_env_config(valid_env(tmp_path, **bad))

@@ -56,7 +56,7 @@
 - **要求**：Worker 之间只共享在线环境和 Challenge Graph；其他文件不共享。
   每个 Challenge 有独立的项目工作区（`ProjectWorkspace`，`runs/<run-id>/workspaces/<challenge>/`），
   **同一道题的多个 Worker 共享该题的项目工作区**，不同题目之间不得共享工作区或互相读取文件。
-  注入 `ARENA_SOLVER_UID` 时每个项目分配唯一非 root uid/gid（`solver_uid + offset`），工作区归属该项目 uid；
+  `ARENA_SOLVER_UID` 为必需注入配置，每个项目分配唯一非 root uid/gid（`solver_uid + offset`），工作区归属该项目 uid；
   `HOME` 与 `TMPDIR` 强制指向项目工作区内部路径（`workspace/.arena/tmp`），不得继承 runner 的共享 HOME/TMPDIR。
   Fact 必须自包含，不能只引用自己工作目录里的文件。
 - **来源**：用户确认的架构决定（Cairn 式 per-project workspace 隔离）。

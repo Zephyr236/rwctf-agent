@@ -168,6 +168,8 @@ Dispatcher 经 `OnlineEnvController` 调用 `start_env` / `close_env`；Worker �
 | `ARENA_MAX_RUNNING_PROJECTS` | 否 | 默认 0（全部）；同时运行项目数上限，`0` 表示不限 |
 | `ARENA_MAX_PROJECT_WORKERS` | 否 | 默认 4；单项目并行任务上限 |
 | `ARENA_HEALTHCHECK_TIMEOUT_S` | 否 | 默认 20.0；Worker 健康检查超时（秒） |
+| `ARENA_UNHEALTHY_RETRY_S` | 否 | 默认 5.0；Worker 健康检查失败后的全局冷却重试间隔（秒） |
+| `ARENA_REJECTED_RETRY_S` | 否 | 默认 5.0；任务被拒绝后的 (project, task, worker) 冷却重试间隔（秒） |
 | `ARENA_WORKER_HEALTHCHECK` | 否 | 默认 `startup_only`；可选 `startup_only` / `startup_and_task` / `disabled` |
 | `ARENA_PROMPT_GROUP` | 否 | 默认 `default`；prompt 模板组名 |
 | `ARENA_WORKER_NAME` | 否 | 默认 `arena-agent`；Worker 池名称（非空且唯一） |

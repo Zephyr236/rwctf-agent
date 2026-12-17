@@ -136,8 +136,25 @@ def test_bootstrap_unconfirmed_platform_keeps_fact_and_writes_hint(tmp_path: Pat
         loop.close()
 
 
-def test_bootstrap_timeout_and_parse_failure_use_conclude_fallback(tmp_path: Path, service) -> None:
+def test_bootstrap_timeout_and_parse_failure_use_conclude_fallback(tmp_path: Path, service, monkeypatch) -> None:
     client, _store = service
+    import arena.dispatcher.tasks.bootstrap as bootstrap_module
+    from arena.dispatcher.workers.adapters.mock import MockDriver
+
+    recorded: list[tuple[str, str | None, list[str]]] = []
+
+    class RecordingDriver(MockDriver):
+        def build_execute(self, worker, prompt, session):
+            result = super().build_execute(worker, prompt, session)
+            recorded.append(("execute", session, list(result.argv)))
+            return result
+
+        def build_conclude(self, worker, prompt, session):
+            argv = super().build_conclude(worker, prompt, session)
+            recorded.append(("conclude", session, list(argv)))
+            return argv
+
+    monkeypatch.setattr(bootstrap_module, "get_driver", lambda _worker_type: RecordingDriver())
     client.create_project("c1", "C1", "origin text", "goal text")
     tasks = TasksConfig(
         bootstrap_timeout_s=0.25,
@@ -159,6 +176,13 @@ def test_bootstrap_timeout_and_parse_failure_use_conclude_fallback(tmp_path: Pat
             name == "task_finished" and payload["task"] == "bootstrap" and payload["outcome"] == "success"
             for name, payload in events
         )
+        # 超时后必须用同一 session 加 --resume 发送 conclude 提示词。
+        execute = next(item for item in recorded if item[0] == "execute")
+        conclude = next(item for item in recorded if item[0] == "conclude")
+        assert execute[1] and conclude[1] == execute[1]
+        assert "--session-id" in execute[2] and execute[2][execute[2].index("--session-id") + 1] == execute[1]
+        assert "--session-id" in conclude[2] and conclude[2][conclude[2].index("--session-id") + 1] == execute[1]
+        assert "--resume" in conclude[2] and "--resume" not in execute[2]
 
         client.create_project("c2", "C2", "origin text", "goal text")
         loop2, _e2 = make_loop(tmp_path, client, worker_env={"MOCK_BOOTSTRAP_OUTPUT": "not json"})

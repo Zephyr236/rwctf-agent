@@ -300,9 +300,11 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 根因：旧 reason 使用全量图导出 + 普通并发队列 + 180 秒超时。
 - 证据：ctr-4 lane 日志 action=None error=timeout；图 Fact 总长约 19KB。
 - 修复：**旧“精简图摘要 + read_graph 专用工具 + priority 客户端”方案已被 Cairn 取代**：reason 由确定性
-  Dispatcher 在 checkpoint 触发时派发；图 YAML 快照写入项目工作区文件并在 prompt 中引用（不再大段内嵌，
-  也不再有 read_graph 图工具）；Worker 遵循 reason 契约（complete/intents/noop）并受 `ARENA_REASON_TIMEOUT_S`
-  与 `ARENA_REASON_MAX_INTENTS` 控制；超时/失败释放 reason 租约。网关仍保留 priority 槽位能力。
+  Dispatcher 在 checkpoint 触发时派发；图 YAML 快照写入项目工作区文件存档，同时将 YAML 文本内联到
+  reason/explore prompt（避免 Worker 为读快照额外调用工具、节省模型轮次，也不再有 read_graph 图工具）；
+  Worker 遵循 reason 契约（complete/intents/noop）并受 `ARENA_REASON_TIMEOUT_S` 与
+  `ARENA_REASON_MAX_INTENTS` 控制；超时/失败释放 reason 租约。网关仍保留 priority 槽位能力。
+  lint 规则：L025-prompt-contract-placeholders 校验图快照内联/存档与 reason/explore 注入。
 - 测试：`tests/test_contracts_prompting.py::test_validate_reason_payload_paths`；
   `tests/test_contracts_prompting.py::test_prompting_templates_and_formatting`；
   `tests/test_dispatcher_scheduler.py::test_reason_failure_paths_release_lease`；

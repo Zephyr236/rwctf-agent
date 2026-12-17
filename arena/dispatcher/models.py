@@ -41,9 +41,11 @@ class RuntimeConfig:
     healthcheck_timeout_s: float = 20.0
     worker_healthcheck: str = "startup_only"
     prompt_group: str = "default"
+    unhealthy_retry_s: float = 5.0
+    rejected_retry_s: float = 5.0
 
     def validate(self) -> None:
-        for name in ("interval_s", "healthcheck_timeout_s"):
+        for name in ("interval_s", "healthcheck_timeout_s", "unhealthy_retry_s", "rejected_retry_s"):
             if float(getattr(self, name)) <= 0:
                 raise ValueError(f"{name} must be positive")
         for name in ("max_workers", "max_project_workers"):
