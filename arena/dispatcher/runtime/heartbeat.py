@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from arena.dispatcher.runtime.process import ExecProcess
 
 LOG = logging.getLogger(__name__)
+# 瞬时心跳错误允许跨越 2 个心跳周期；超过宽限期仍未恢复则判定租约丢失并终止任务进程。
 HEARTBEAT_FAILURE_GRACE_MULTIPLIER = 2
 
 
@@ -90,7 +91,7 @@ class HeartbeatLease:
                 self._fail(status, text)
                 return
             elapsed = time.monotonic() - self._last_success_at
-            grace = max(self._interval, self._interval * HEARTBEAT_FAILURE_GRACE_MULTIPLIER)
+            grace = self._interval * HEARTBEAT_FAILURE_GRACE_MULTIPLIER
             LOG.warning(
                 "heartbeat transient failure scope=%s worker=%s status=%s elapsed=%.1fs grace=%.1fs",
                 self._scope,

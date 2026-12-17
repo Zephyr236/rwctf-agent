@@ -72,6 +72,7 @@ def run_reason_task(
             if not health.ok:
                 return "unhealthy"
         open_intents = _open_intents(project)
+        # goal 是终点不是可引用的来源事实（store 校验禁止 from 包含 goal），因此 Valid facts 中排除它。
         allowed_fact_ids = [fact["id"] for fact in project.get("facts", []) if fact.get("id") != "goal"]
         prompt = render_prompt(
             load_prompt(runtime.prompt_group, "reason.md"),

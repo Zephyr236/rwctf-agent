@@ -97,6 +97,10 @@ class LocalProcess:
         self._stderr_thread.start()
 
     def communicate(self, timeout: float | None) -> ProcessResult:
+        """等待进程结束；构造时配置的 timeout_seconds 优先于调用参数 timeout。
+
+        超时后终止进程组再回收，若仍无法取得退出码则返回 137（SIGKILL/强制终止约定）。
+        """
         assert self._process is not None
         wait_for = float(self._timeout_seconds) if self._timeout_seconds is not None else timeout
         try:

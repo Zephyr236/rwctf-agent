@@ -166,6 +166,7 @@ def test_lint_source_platform_confirmation_and_origin_rules() -> None:
     l030 = "L030-offline-challenge-start"
     _check(runner_path, "if not challenge.online:\n    start()\n", l030, True)
     _check(runner_path, "if challenge.online:\n    start()\n", l030, False)
+    _check(runner_path, 'platform_client.start_env("c1")\n', l030, True)
     proxy_path = "arena/platform/proxy.py"
     proxy_text = 'status = "not_started"\nonline = getattr(meta, "online", True)\n'
     _check(proxy_path, proxy_text, l030, False)
@@ -184,10 +185,13 @@ def test_lint_source_prompt_contract_rules() -> None:
     prefix = "arena/dispatcher/prompts/default/"
     for name, placeholders in PROMPT_PLACEHOLDERS.items():
         relpath = prefix + name
-        text = "\n".join(placeholders) + "\n"
+        contract = lint_rules.PROMPT_CONTRACT_TOKENS.get(name, ())
+        text = "\n".join(placeholders + contract) + "\n"
         _check(relpath, text, rule, False)
         for placeholder in placeholders:
             _check(relpath, text.replace(placeholder, ""), rule, True)
+        for token in contract:
+            _check(relpath, text.replace(token, ""), rule, True)
         actual = (ROOT / relpath).read_text(encoding="utf-8")
         _check(relpath, actual, rule, False)
     _check(prefix + "other.md", "# empty\n", rule, False)
@@ -280,6 +284,10 @@ def test_lint_no_llm_dispatcher_rule() -> None:
         _check(relpath, "value = model_client\n", rule, True)
     _check("arena/worker/agent.py", "client = ModelClient()\n", rule, False)
     _check("arena/config.py", "ARENA_MEMORY_RESERVE_MB = 1\n", rule, True)
+    _check("arena/config.py", "ARENA_PER_SOLVER_MB = 1\n", rule, True)
+    _check("arena/config.py", "ARENA_DISPATCH_MODEL_TIMEOUT_S = 1\n", rule, True)
+    _check("arena/config.py", "ARENA_HEARTBEAT_INTERVAL_S = 1\n", rule, True)
+    _check("arena/config.py", "ARENA_IDLE_BACKOFF_S = 1\n", rule, True)
     _check("arena/dispatcher/scheduler/loop.py", "def _memory_allows(): pass\n", rule, True)
     _check("arena/config.py", "ARENA_MAX_WORKERS = 1\n", rule, False)
 
@@ -293,6 +301,12 @@ def test_lint_env_slot_stability_rule() -> None:
     _check(loop_path, "_env_holders = {}\n_env_ready_codes = set()\n", rule, True)
     _check(loop_path, "sync([], holders=_env_holders)\n_env_ready_codes = set()\n", rule, True)
     _check("arena/runner.py", text, rule, False)
+    env_path = "arena/dispatcher/envcontrol.py"
+    env_good = "_safe_hint(code, 'hint')\nif self.env_duration_s > 0:\n    pass\n"
+    _check(env_path, env_good, rule, False)
+    _check(env_path, "if self.env_duration_s > 0:\n    pass\n", rule, True)
+    _check(env_path, "_safe_hint(code, 'hint')\n", rule, True)
+    _check(env_path, "x = 1\n", rule, True)
 
 
 def test_secret_scan_patterns_and_placeholders() -> None:

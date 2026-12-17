@@ -34,6 +34,7 @@ def preview(text: str, limit: int = LOG_PREVIEW_LIMIT) -> str:
 
 
 def did_timeout(result: ProcessResult) -> bool:
+    """判断任务是否超时：显式 timed_out，或惯例超时退出码 124(timeout 命令)/137(被 SIGKILL/强杀)。"""
     return not result.cancelled and (result.timed_out or result.returncode in (124, 137))
 
 

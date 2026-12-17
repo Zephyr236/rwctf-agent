@@ -32,6 +32,8 @@ from arena.graph.client import GraphClient
 from arena.graph.store import BOOTSTRAP_CREATOR, BOOTSTRAP_DESCRIPTION, GraphError
 
 LOG = logging.getLogger(__name__)
+# Worker 短暂冷却：健康检查失败对整个 Worker 生效（unhealthy），任务被拒绝则只作用于
+# (project, task_type, worker) 组合（rejected），冷却 5 秒后允许下一次调度重试。
 UNHEALTHY_RETRY_AFTER_SECONDS = 5.0
 REJECTED_RETRY_AFTER_SECONDS = 5.0
 

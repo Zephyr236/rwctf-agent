@@ -51,7 +51,7 @@ def test_local_process_success_timeout_cancel_and_kill() -> None:
     cancellable.cancel("deadline")
     cancelled = cancellable.communicate(timeout=5)
     assert cancelled.cancelled and cancelled.cancel_reason == "deadline"
-    assert cancelled.returncode != 0 or cancelled.cancelled
+    assert cancelled.returncode is not None and cancelled.returncode != 0
 
 
 def test_cancellation_token_attach_and_idempotency() -> None:

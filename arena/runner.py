@@ -416,7 +416,12 @@ def run_attempt(
             on_event=runlog,
             on_hint=add_env_hint,
         )
-        online_codes = [challenge.code for challenge in challenges if challenge.online]
+        # 环境槽有限：按分值从高到低稳定排序在线题（分值相同按 code），优先给高分题分配环境。
+        online_codes = [
+            challenge.code
+            for challenge in sorted(challenges, key=lambda item: (-item.points, item.code))
+            if challenge.online
+        ]
         dispatcher = DispatcherLoop(
             settings=settings,
             client=graph_client,

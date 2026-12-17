@@ -38,7 +38,8 @@ LOOP_SHARED_ITER_PATTERN = re.compile(
     r"for\s+[^:\n]+?\s+in\s+self\.(?:futures|reason_checkpoints)\.(?:values|items)\(\)"
 )
 LEGACY_MEMORY_GATE_PATTERN = re.compile(
-    r"_memory_allows|memory_view|ARENA_MEMORY_RESERVE_MB|ARENA_PER_SOLVER_MB|memory_reserve_mb|per_solver_mb"
+    r"_memory_allows|memory_view|ARENA_MEMORY_RESERVE_MB|ARENA_PER_SOLVER_MB|ARENA_DISPATCH_MODEL_TIMEOUT_S"
+    r"|ARENA_HEARTBEAT_INTERVAL_S|ARENA_IDLE_BACKOFF_S|memory_reserve_mb|per_solver_mb"
 )
 BASE_ENV_KEYS = re.compile(r"BASE_ENV_KEYS(?:\s*:[^=\n]+)?\s*=\s*\(([^)]*)\)", re.S)
 
@@ -57,6 +58,13 @@ PROMPT_PLACEHOLDERS = {
     "explore.md": ("{graph_yaml}", "{intent_id}", "{intent_description}"),
     "explore_conclude.md": ("{graph_yaml}", "{intent_id}", "{intent_description}"),
     "reason.md": ("{graph_yaml}", "{fact_ids}", "{open_intents}", "{max_intents}"),
+}
+PROMPT_CONTRACT_TOKENS = {
+    "bootstrap.md": ('"accepted"', '"data"', '"fact"', '"complete"', "conclude-phase", "overrides"),
+    "bootstrap_conclude.md": ('"accepted"', '"data"', '"fact"', "conclude phase", "overrides"),
+    "explore.md": ('"accepted"', '"data"', '"description"', "conclude-phase", "overrides"),
+    "explore_conclude.md": ('"accepted"', '"data"', '"description"', "conclude phase", "overrides"),
+    "reason.md": ('"accepted"', '"data"', '"complete"', '"intents"'),
 }
 DOCKERFILE_TOOLS = ("z3", "sympy", "pycryptodome", "scapy", "jq", "sqlite3", "hashcat", "john", "useradd")
 
@@ -352,6 +360,16 @@ def _lint_dispatch_and_env_rules(relpath: str, text: str) -> list[dict[str, Any]
             ("_env_holders", "_env_ready_codes", "reconcile("),
             "dispatcher must keep env slot holders/readiness stable across reconcile",
         )
+    if relpath == "arena/dispatcher/envcontrol.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L026-env-slot-stability",
+            text,
+            ("_safe_hint", "env_duration_s > 0"),
+            "env control must write generic hints and only expire when a positive duration is configured",
+        )
     return violations
 
 
@@ -439,6 +457,16 @@ def _lint_prompt_contracts(relpath: str, text: str) -> list[dict[str, Any]]:
                     f"prompt must include context placeholder {placeholder}",
                 )
             )
+    for token in PROMPT_CONTRACT_TOKENS.get(name, ()):
+        if token not in text:
+            violations.append(
+                _violation(
+                    relpath,
+                    1,
+                    "L025-prompt-contract-placeholders",
+                    f"prompt must include output contract token {token}",
+                )
+            )
     return violations
 
 
@@ -490,7 +518,7 @@ def _lint_platform_and_runner_rules(relpath: str, text: str) -> list[dict[str, A
             ("unverified_completed", "platform_confirmed"),
             "report must mark graph-completed without platform confirmation as unverified",
         )
-        if "not challenge.online" in text:
+        if "not challenge.online" in text or re.search(r"\bstart_env\b", text):
             violations.append(
                 _violation(
                     relpath,

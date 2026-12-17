@@ -282,11 +282,13 @@ def test_common_helpers_errors(monkeypatch) -> None:
     class Client:
         def __init__(self) -> None:
             self.mode = "ok"
+            self.calls: list[tuple] = []
 
         def get_project(self, project_id: str):
             return self.mode
 
         def add_hint_api(self, *args):
+            self.calls.append(("add_hint", args))
             if self.mode == "raise":
                 raise RuntimeError("boom")
             if self.mode == "500":
@@ -294,12 +296,15 @@ def test_common_helpers_errors(monkeypatch) -> None:
             return ApiResult(200)
 
         def release_reason_api(self, *args):
+            self.calls.append(("release_reason", args))
             return ApiResult(500)
 
         def release_intent_api(self, *args):
+            self.calls.append(("release_intent", args))
             return ApiResult(500)
 
         def conclude_intent_api(self, *args):
+            self.calls.append(("conclude", args))
             return ApiResult(403)
 
         def heartbeat_api(self, *args):
@@ -314,14 +319,24 @@ def test_common_helpers_errors(monkeypatch) -> None:
     assert common.project_status(cl, "p") == ""
     cl.mode = "raise"
     assert common.project_status(cl, "p") == ""
-    common.add_feedback_hint(cl, "p", "hint")
-    cl.mode = "500"
-    common.add_feedback_hint(cl, "p", "hint")
+
     cl.mode = "ok"
     common.add_feedback_hint(cl, "p", "hint")
+    assert cl.calls[-1] == ("add_hint", ("p", "hint", "dispatcher.judge"))
+    cl.mode = "500"
+    common.add_feedback_hint(cl, "p", "hint")
+    assert cl.calls[-1][0] == "add_hint"
+    cl.mode = "raise"
+    common.add_feedback_hint(cl, "p", "hint")  # 异常被吞掉，调用仍发生
+    assert sum(1 for name, _args in cl.calls if name == "add_hint") == 3
+
     common.best_effort_release_reason(cl, "p", "w")
+    assert cl.calls[-1] == ("release_reason", ("p", "w"))
     common.best_effort_release(cl, "p", "i", "w")
+    assert cl.calls[-1] == ("release_intent", ("p", "i", "w"))
     assert common.write_conclude_result(cl, "p", "i", "w", "d", source="s", phase_ms=1) == "failed"
+    assert ("conclude", ("p", "i", "w", "d")) in cl.calls
+    assert cl.calls[-1] == ("release_intent", ("p", "i", "w"))
 
 
 def test_workspace_chown_paths_without_privileges(tmp_path: Path, monkeypatch) -> None:
@@ -335,21 +350,22 @@ def test_workspace_chown_paths_without_privileges(tmp_path: Path, monkeypatch) -
     link = ws / "link"
     link.symlink_to(ws / "files" / "a.txt")
     backend.chown_tree("p1")
-    assert calls
+    assert calls and any(item[1] == 1000 for item in calls)
+    assert all("link" not in str(item[0]) for item in calls)
     target = str(ws / ".arena" / "graphs" / "phase" / "graph.yaml")
     backend.write_text_file(str(ws), target, "content")
     assert Path(target).read_text() == "content"
-    # OSError paths are swallowed.
+    # OSError paths are swallowed: helpers return None without raising and state stays usable.
     monkeypatch.setattr(
         "arena.dispatcher.runtime.workspace.os.chown",
         lambda *_a, **_k: (_ for _ in ()).throw(OSError("denied")),
     )
-    backend._chown(ws, "p1")
+    assert backend._chown(ws, "p1") is None
     monkeypatch.setattr(
         "arena.dispatcher.runtime.workspace.os.chmod",
         lambda *_a, **_k: (_ for _ in ()).throw(OSError("denied")),
     )
-    backend._chmod(ws, 0o700)
+    assert backend._chmod(ws, 0o700) is None
     assert backend._identity("new") == (1001, 1001)
 
 
@@ -363,11 +379,15 @@ def test_runner_helper_edges(tmp_path: Path, monkeypatch) -> None:
 
     assert _snapshot_view(Probe()) == {}  # type: ignore[arg-type]
 
+    hint_calls: list[tuple] = []
+
     class HintFailClient:
-        def add_hint(self, *_args):
+        def add_hint(self, *args):
+            hint_calls.append(args)
             raise GraphError("down")
 
     _make_env_hint(object(), HintFailClient())("c1", "环境已重新创建（旧地址可能已失效）", "t")
+    assert hint_calls == [("c1", "环境已重新创建（旧地址可能已失效）", "t")]
 
     class ListFailPlatform:
         def list_challenges(self):
