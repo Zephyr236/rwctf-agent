@@ -283,6 +283,7 @@ def _load_runtime(env: Mapping[str, str], model: ModelConfig) -> RuntimeConfig:
         prompt_group=env.get("ARENA_PROMPT_GROUP", "default").strip() or "default",
         unhealthy_retry_s=_float(env, "ARENA_UNHEALTHY_RETRY_S", 5.0),
         rejected_retry_s=_float(env, "ARENA_REJECTED_RETRY_S", 5.0),
+        env_slot_max_s=_float(env, "ARENA_ENV_SLOT_MAX_S", 0.0),
     )
 
 

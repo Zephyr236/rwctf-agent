@@ -62,6 +62,7 @@ class DispatcherLoop:
         self.executor = ThreadPoolExecutor(max_workers=settings.runtime.max_workers)
         self.futures: dict[Future[str], RunningTask] = {}
         self.reason_checkpoints: dict[str, ReasonCheckpoint] = {}
+        self._env_hold_started: dict[str, float] = {}
         self.runtime_project_ids: set[str] = set()
         self.worker_unhealthy_until: dict[str, float] = {}
         self.worker_rejected_until: dict[tuple[str, str, str], float] = {}
@@ -240,6 +241,17 @@ class DispatcherLoop:
                         "cancelling running task project=%s task=%s status=%s", task.project_id, task.task_type, status
                     )
 
+    def _cancel_project_tasks(self, project_id: str, reason: str) -> None:
+        """取消某项目正在运行的任务（用于环境槽位轮换，释放 Worker 与 Intent 租约）。"""
+        for task in list(self.futures.values()):
+            if task.project_id != project_id:
+                continue
+            cancellation = task.cancellation
+            if hasattr(cancellation, "cancel") and cancellation.cancel(reason):  # type: ignore[attr-defined]
+                LOG.info(
+                    "cancelling running task project=%s task=%s reason=%s", task.project_id, task.task_type, reason
+                )
+
     def _reconcile_envs(self, summaries: list[dict[str, Any]]) -> None:
         if self.env_controller is None:
             self._env_ready_codes = set(self._online_set)
@@ -247,11 +259,36 @@ class DispatcherLoop:
         active_ids = {str(item.get("id")) for item in summaries if item.get("status") == "active"}
         active_online = [code for code in self.online_codes if code in active_ids]
         holders = [code for code in self._env_holders if code in active_online]
+        now = self.clock()
+        for code in list(self._env_hold_started):
+            if code not in active_online:
+                del self._env_hold_started[code]
+        for code in holders:
+            self._env_hold_started.setdefault(code, now)
+        max_online = self.env_controller.max_online
+        pending = [code for code in active_online if code not in holders]
+        max_hold = float(self.settings.runtime.env_slot_max_s)
+        if max_hold > 0 and pending and holders:
+            rotated_out: list[str] = []
+            for code in list(holders):
+                if not pending:
+                    break
+                if now - self._env_hold_started.get(code, now) < max_hold:
+                    continue
+                holders.remove(code)
+                self._env_hold_started.pop(code, None)
+                rotated_out.append(code)
+                new_code = pending.pop(0)
+                holders.append(new_code)
+                self._env_hold_started[new_code] = now
+            for code in rotated_out:
+                self._cancel_project_tasks(code, "env_rotated")
         for code in active_online:
-            if len(holders) >= self.env_controller.max_online:
+            if len(holders) >= max_online:
                 break
             if code not in holders:
                 holders.append(code)
+                self._env_hold_started.setdefault(code, now)
         self._env_holders = holders
         self.env_controller.reconcile(holders)
         view = self.env_controller.state_view()

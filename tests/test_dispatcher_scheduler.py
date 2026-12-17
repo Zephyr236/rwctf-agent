@@ -65,6 +65,7 @@ def make_loop(
     workers: tuple[WorkerConfig, ...] | None = None,
     env_controller=None,
     online_codes=(),
+    clock=None,
 ):
     worker = WorkerConfig(name="mock", type="mock", max_running=4, env=worker_env or {})
     settings = DispatchSettings(
@@ -83,6 +84,7 @@ def make_loop(
         online_codes=online_codes,
         on_event=lambda name, payload: events.append((name, payload)),
         log=lambda _m: None,
+        **({"clock": clock} if clock is not None else {}),
     )
     return loop, events
 

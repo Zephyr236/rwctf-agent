@@ -43,6 +43,7 @@ class RuntimeConfig:
     prompt_group: str = "default"
     unhealthy_retry_s: float = 5.0
     rejected_retry_s: float = 5.0
+    env_slot_max_s: float = 0.0
 
     def validate(self) -> None:
         for name in ("interval_s", "healthcheck_timeout_s", "unhealthy_retry_s", "rejected_retry_s"):
@@ -53,6 +54,8 @@ class RuntimeConfig:
                 raise ValueError(f"{name} must be at least 1")
         if int(self.max_running_projects) < 0:
             raise ValueError("max_running_projects must not be negative (0 means all)")
+        if float(self.env_slot_max_s) < 0:
+            raise ValueError("env_slot_max_s must not be negative (0 disables rotation)")
         if self.worker_healthcheck not in ("startup_and_task", "startup_only", "disabled"):
             raise ValueError(f"unsupported worker_healthcheck: {self.worker_healthcheck!r}")
         if not self.prompt_group.strip():

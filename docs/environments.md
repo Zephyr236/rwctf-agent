@@ -170,6 +170,7 @@ Dispatcher 经 `OnlineEnvController` 调用 `start_env` / `close_env`；Worker �
 | `ARENA_HEALTHCHECK_TIMEOUT_S` | 否 | 默认 20.0；Worker 健康检查超时（秒） |
 | `ARENA_UNHEALTHY_RETRY_S` | 否 | 默认 5.0；Worker 健康检查失败后的全局冷却重试间隔（秒） |
 | `ARENA_REJECTED_RETRY_S` | 否 | 默认 5.0；任务被拒绝后的 (project, task, worker) 冷却重试间隔（秒） |
+| `ARENA_ENV_SLOT_MAX_S` | 否 | 默认 0（关闭）；在线环境槽位单题最长持有秒数，超过后按顺序轮换给等待中的在线题（并取消原题运行中任务，写关闭/重建 Hint） |
 | `ARENA_WORKER_HEALTHCHECK` | 否 | 默认 `startup_only`；可选 `startup_only` / `startup_and_task` / `disabled` |
 | `ARENA_PROMPT_GROUP` | 否 | 默认 `default`；prompt 模板组名 |
 | `ARENA_WORKER_NAME` | 否 | 默认 `arena-agent`；Worker 池名称（非空且唯一） |

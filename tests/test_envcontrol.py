@@ -1,5 +1,6 @@
 import threading
 import time
+from pathlib import Path
 
 from arena.dispatcher.envcontrol import OnlineEnvController
 from arena.platform.base import PlatformError
@@ -306,3 +307,103 @@ def test_env_controller_zero_duration_never_expires() -> None:
     controller.reconcile(["a"])
     assert controller.state_view()["a"]["status"] == "ready"
     assert platform.closes == []
+
+
+def test_env_slot_rotation_switches_holders_and_cancels_tasks(tmp_path: Path) -> None:
+    from arena.dispatcher.models import DispatchSettings, RuntimeConfig, TasksConfig, WorkerConfig
+    from arena.dispatcher.runtime.workspace import ProjectWorkspace
+    from arena.dispatcher.scheduler.loop import DispatcherLoop
+    from arena.graph.client import GraphClient
+    from arena.graph.server import GraphServer
+    from arena.graph.store import GraphStore
+
+    store = GraphStore(":memory:", intent_timeout=30, reason_timeout=30)
+    server = GraphServer(store)
+    client = GraphClient(server.start())
+    client.create_project("a", "A", "o", "g")
+    client.create_project("b", "B", "o", "g")
+
+    class FakeEnvController:
+        max_online = 1
+
+        def __init__(self) -> None:
+            self.reconciled: list[list[str]] = []
+
+        def reconcile(self, desired):
+            self.reconciled.append(list(desired))
+
+        def state_view(self):
+            return {code: {"status": "ready"} for code in ("a", "b")}
+
+    fake_env = FakeEnvController()
+    now = [0.0]
+    runtime = RuntimeConfig(
+        interval_s=0.05,
+        max_workers=1,
+        max_project_workers=1,
+        worker_healthcheck="disabled",
+        env_slot_max_s=10.0,
+    )
+    settings = DispatchSettings(
+        runtime=runtime,
+        tasks=TasksConfig(
+            bootstrap_timeout_s=3.0,
+            bootstrap_conclude_timeout_s=3.0,
+            reason_timeout_s=3.0,
+            reason_max_intents=2,
+            explore_timeout_s=3.0,
+            explore_conclude_timeout_s=3.0,
+        ),
+        workers=(WorkerConfig(name="mock", type="mock", max_running=1),),
+    )
+    loop = DispatcherLoop(
+        settings=settings,
+        client=client,
+        backend=ProjectWorkspace(tmp_path / "ws"),
+        confirm_complete=lambda _c: True,
+        env_controller=fake_env,
+        online_codes=("a", "b"),
+        log=lambda _m: None,
+        clock=lambda: now[0],
+    )
+    summaries = client.list_projects()
+    try:
+        loop._reconcile_envs(summaries)
+        assert loop._env_holders == ["a"] and fake_env.reconciled[-1] == ["a"]
+        now[0] = 9.0
+        loop._reconcile_envs(summaries)
+        assert loop._env_holders == ["a"]
+
+        class FakeCancellation:
+            cancelled: str | None = None
+
+            def cancel(self, reason: str) -> bool:
+                self.cancelled = reason
+                return True
+
+        class FakeTask:
+            project_id = "a"
+            task_type = "explore"
+            cancellation = FakeCancellation()
+
+        class FakeFuture:
+            def done(self) -> bool:
+                return True
+
+        task = FakeTask()
+        loop.futures[FakeFuture()] = task  # type: ignore[index]
+        now[0] = 10.0
+        loop._reconcile_envs(summaries)
+        assert loop._env_holders == ["b"] and fake_env.reconciled[-1] == ["b"]
+        assert task.cancellation.cancelled == "env_rotated"
+        loop.futures.clear()
+        now[0] = 19.0
+        loop._reconcile_envs(summaries)
+        assert loop._env_holders == ["b"]
+        now[0] = 20.0
+        loop._reconcile_envs(summaries)
+        assert loop._env_holders == ["a"] and fake_env.reconciled[-1] == ["a"]
+    finally:
+        loop.close()
+        server.stop()
+        store.close()
