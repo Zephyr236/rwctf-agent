@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +112,25 @@ class WorkerAgent:
             return [*prefix, note, *kept]
         return [*prefix, *tail]
 
+    def _chat_with_retry(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+        """对瞬时模型/传输错误做有限重试，避免单次抖动终止长会话。"""
+        retryable = {0, 408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
+        attempts = 3
+        for attempt in range(attempts):
+            try:
+                return self.model.chat(
+                    messages,
+                    tools=self.tools.schemas(),
+                    tool_choice="auto",
+                    timeout_s=self.model_timeout_s,
+                )
+            except Exception as exc:
+                status = getattr(exc, "status", None)
+                if attempt == attempts - 1 or status not in retryable:
+                    raise
+                time.sleep(2.0 * (attempt + 1))
+        raise AssertionError("unreachable")
+
     def _load_messages(self, resume: bool) -> list[dict[str, Any]]:
         if resume and self.session_path.exists():
             try:
@@ -170,12 +190,7 @@ class WorkerAgent:
             for _ in range(self.max_turns):
                 messages = self._compact_messages(messages)
                 self._save_messages(messages)
-                response = self.model.chat(
-                    messages,
-                    tools=self.tools.schemas(),
-                    tool_choice="auto",
-                    timeout_s=self.model_timeout_s,
-                )
+                response = self._chat_with_retry(messages)
                 content, tool_calls = self._complete_turn(response)
                 assistant: dict[str, Any] = {"role": "assistant", "content": content}
                 if tool_calls:

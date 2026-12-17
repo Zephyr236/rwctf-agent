@@ -191,3 +191,33 @@ def test_dispatcher_persistent_solver_dispatch_cooldown_and_platform_completion(
         loop.close()
         server.stop()
         store.close()
+
+
+def test_dispatcher_reconciles_platform_completion_and_cancels_running_solver(tmp_path: Path) -> None:
+    store, server, client = make_service()
+    backend = ProjectWorkspace(tmp_path / "ws")
+    now = [0.0]
+    confirmed = [False]
+    settings = make_settings({"MOCK_SOLVE_DELAY": "5"})
+    loop = DispatcherLoop(
+        settings=settings,
+        client=client,
+        backend=backend,
+        confirm_complete=lambda _code: confirmed[0],
+        log=lambda _m: None,
+        clock=lambda: now[0],
+    )
+    try:
+        assert loop._try_dispatch_solve("p1") is True
+        assert len(loop.futures) == 1
+        summaries = client.list_projects()
+        confirmed[0] = True
+        loop._reconcile_platform_completions(summaries)
+        assert client.get_project("p1")["project"]["status"] == "completed"
+        # 同一节拍内再次调用会因 platform_check_s 限流跳过。
+        loop._reconcile_platform_completions(summaries)
+        time.sleep(0.2)
+    finally:
+        loop.close()
+        server.stop()
+        store.close()

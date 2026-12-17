@@ -292,6 +292,7 @@ def _load_runtime(env: Mapping[str, str], model: ModelConfig) -> RuntimeConfig:
         rejected_retry_s=_float(env, "ARENA_REJECTED_RETRY_S", 5.0),
         env_slot_max_s=_float(env, "ARENA_ENV_SLOT_MAX_S", 0.0),
         persistent_solver=_bool(env, "ARENA_PERSISTENT_SOLVER", False),
+        platform_check_s=_float(env, "ARENA_PLATFORM_CHECK_S", 10.0),
     )
 
 

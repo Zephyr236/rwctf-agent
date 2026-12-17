@@ -65,6 +65,7 @@ class DispatcherLoop:
         self.reason_checkpoints: dict[str, ReasonCheckpoint] = {}
         self._env_hold_started: dict[str, float] = {}
         self._solver_retry_after: dict[str, float] = {}
+        self._last_platform_check: dict[str, float] = {}
         self.runtime_project_ids: set[str] = set()
         self.worker_unhealthy_until: dict[str, float] = {}
         self.worker_rejected_until: dict[tuple[str, str, str], float] = {}
@@ -108,6 +109,8 @@ class DispatcherLoop:
                     self._initialize_reason_checkpoints(summaries)
                     self._refresh_runtime_projects(summaries)
                     self._cancel_inactive_tasks(summaries)
+                    if self.settings.runtime.persistent_solver:
+                        self._reconcile_platform_completions(summaries)
                     self._reconcile_envs(summaries)
                     self._dispatch_available(summaries)
                     if not any(item.get("status") == "active" for item in summaries):
@@ -344,6 +347,21 @@ class DispatcherLoop:
 
     def _running_project_count(self, active_ids: set[str]) -> int:
         return len(self.runtime_project_ids & active_ids)
+
+    def _reconcile_platform_completions(self, summaries: list[dict[str, Any]]) -> None:
+        """持久模式独立于 worker 存活轮询平台完成状态；确认完成即完成项目并取消任务。"""
+        now = self.clock()
+        interval = self.settings.runtime.platform_check_s
+        for summary in summaries:
+            if summary.get("status") != "active":
+                continue
+            project_id = str(summary.get("id"))
+            last = self._last_platform_check.get(project_id)
+            if last is not None and now - last < interval:
+                continue
+            self._last_platform_check[project_id] = now
+            if self._maybe_complete_on_platform(project_id, "dispatcher.reconciler"):
+                self._cancel_project_tasks(project_id, "completed")
 
     def _maybe_complete_on_platform(self, project_id: str, worker_name: str) -> bool:
         """持久 solver 模式：平台确认完成后把图项目置为 completed；失败只记日志。"""

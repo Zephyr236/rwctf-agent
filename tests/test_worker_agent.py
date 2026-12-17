@@ -202,3 +202,31 @@ def test_agent_compacts_long_history_and_repairs_dangling_tool_call(tmp_path: Pa
     assert total <= agent_mod.MAX_SESSION_CHARS + 20000
     assert compacted[0]["role"] == "system" and "initial challenge context" in compacted[1]["content"]
     assert any("Context compaction" in str(item.get("content")) for item in compacted)
+
+
+def test_agent_retries_transient_model_errors(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("arena.worker.agent.time.sleep", lambda _s: None)
+
+    class FlakyModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat(self, messages, **_kwargs):
+            self.calls += 1
+            if self.calls < 3:
+                raise ModelError("temporary", status=502)
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+    tools = WorkerTools(tmp_path, challenge="c1", platform=None)
+    model = FlakyModel()
+    agent = WorkerAgent(tmp_path, "flaky", model, tools)
+    assert agent.run("p") == "ok"
+    assert model.calls == 3
+
+    class BadModel:
+        def chat(self, messages, **_kwargs):
+            raise ModelError("bad request", status=400)
+
+    agent2 = WorkerAgent(tmp_path, "bad", BadModel(), tools)
+    with pytest.raises(ModelError):
+        agent2.run("p")

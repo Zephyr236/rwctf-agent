@@ -47,9 +47,16 @@ class RuntimeConfig:
     rejected_retry_s: float = 5.0
     env_slot_max_s: float = 0.0
     persistent_solver: bool = False
+    platform_check_s: float = 10.0
 
     def validate(self) -> None:
-        for name in ("interval_s", "healthcheck_timeout_s", "unhealthy_retry_s", "rejected_retry_s"):
+        for name in (
+            "interval_s",
+            "healthcheck_timeout_s",
+            "unhealthy_retry_s",
+            "rejected_retry_s",
+            "platform_check_s",
+        ):
             if float(getattr(self, name)) <= 0:
                 raise ValueError(f"{name} must be positive")
         for name in ("max_workers", "max_project_workers"):
