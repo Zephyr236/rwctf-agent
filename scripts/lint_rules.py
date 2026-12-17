@@ -64,7 +64,7 @@ def _nesting_depth(node: ast.AST, depth: int = 0) -> int:
 def _lint_regression_rules(relpath: str, text: str, lines: list[str]) -> list[dict[str, Any]]:
     violations: list[dict[str, Any]] = []
     if relpath in ("arena/platform/proxy.py", "arena/solver/tools.py"):
-        start_pattern = re.compile(r"\bstart_env\b|['\"]/start['\"]")
+        start_pattern = re.compile(r"['\"]/start['\"]|def start_env\(|client\.start_env\(")
         for index, line in enumerate(lines, start=1):
             if "# lint-allow" in line:
                 continue
@@ -103,6 +103,15 @@ def _lint_regression_rules(relpath: str, text: str, lines: list[str]) -> list[di
         line = next((i for i, item in enumerate(lines, start=1) if "dispatcher unexpected error" in item), 1)
         violations.append(
             _violation(relpath, line, "L013-dispatcher-traceback", "dispatcher unexpected errors must record traceback")
+        )
+    if relpath == "arena/dispatcher/loop.py" and ("solved_provider" not in text or "platform_solved" not in text):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L015-complete-platform-check",
+                "dispatcher must determine solved state from platform-confirmed solved_provider",
+            )
         )
     if relpath == "arena/solver/tools.py" and text.count("self._require_platform_completed()") < 2:
         line = next((i for i, item in enumerate(lines, start=1) if "_tool_complete_project" in item), 1)
@@ -266,6 +275,11 @@ def _lint_ctr5_rules(relpath: str, text: str) -> list[dict[str, Any]]:
                 "reason prompt must use a truncated compact graph summary",
             )
         )
+    return violations
+
+
+def _lint_ctr6_rules(relpath: str, text: str) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
     if relpath == "Dockerfile":
         for tool in ("z3", "sympy", "pycryptodome", "scapy", "jq", "sqlite3", "hashcat", "john", "useradd"):
             if tool not in text:
@@ -286,13 +300,15 @@ def _lint_ctr5_rules(relpath: str, text: str) -> list[dict[str, Any]]:
                     "Dockerfile must default ARENA_SOLVER_UID=1000",
                 )
             )
-    if relpath == "arena/platform/arena.py" and ("same_origin" not in text or "include_auth=same_origin" not in text):
+    if relpath == "arena/platform/arena.py" and (
+        "same_origin" not in text or "include_auth=same_origin" not in text or "same_host" not in text
+    ):
         violations.append(
             _violation(
                 relpath,
                 1,
                 "L028-platform-token-same-origin",
-                "platform token headers must only be sent to same-origin URLs",
+                "platform token headers must only be sent to same-origin URLs; same-host scheme fallback required",
             )
         )
     if relpath == "arena/runner.py" and ("unverified_completed" not in text or "platform_confirmed" not in text):
@@ -304,13 +320,24 @@ def _lint_ctr5_rules(relpath: str, text: str) -> list[dict[str, Any]]:
                 "report must mark graph-completed without platform confirmation as unverified",
             )
         )
-    if relpath == "arena/runner.py" and ("not challenge.online" not in text or "platform_client.start_env" not in text):
+    if relpath == "arena/runner.py" and "not challenge.online" in text:
         violations.append(
             _violation(
                 relpath,
                 1,
                 "L030-offline-challenge-start",
-                "runner must start offline challenges before staging (platform requires start before submit)",
+                "runner must not start challenges during staging; only proxy may activate offline on submit",
+            )
+        )
+    if relpath == "arena/platform/proxy.py" and (
+        "not_started" not in text or 'getattr(meta, "online", True)' not in text
+    ):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L030-offline-challenge-start",
+                "proxy must only auto-start offline challenges on not_started; online env stays Dispatcher-only",
             )
         )
     if relpath == "arena/dispatcher/loop.py" and (
@@ -359,6 +386,7 @@ def lint_source(relpath: str, text: str) -> list[dict[str, Any]]:
                     violations.append(_violation(relpath, index, f"L004-{name}", "forbidden pattern in tests"))
     violations.extend(_lint_regression_rules(relpath, text, lines))
     violations.extend(_lint_ctr5_rules(relpath, text))
+    violations.extend(_lint_ctr6_rules(relpath, text))
     if len(lines) > FILE_LINE_LIMIT:
         violations.append(
             _violation(relpath, 1, "L005-file-length", f"file has {len(lines)} lines > {FILE_LINE_LIMIT}")

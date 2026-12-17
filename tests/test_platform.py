@@ -359,10 +359,17 @@ def test_platform_proxy_and_submit_client() -> None:
 
         def start_env(self, code: str) -> dict:
             self.starts.append(code)
+            self.fail_not_started = False
             return {"unique_code": code, "container_status": "available"}
 
         def challenge_completed(self, code: str) -> bool:
             return code in self.completed
+
+        def list_challenges(self) -> list[ChallengeMeta]:
+            return [
+                ChallengeMeta.from_payload({"unique_code": "c1", "title": "C1", "data_plane": True}),
+                ChallengeMeta.from_payload({"unique_code": "c2", "title": "C2"}),
+            ]
 
     stub = StubPlatform()
     events: list[tuple[str, dict]] = []
@@ -388,11 +395,19 @@ def test_platform_proxy_and_submit_client() -> None:
         with pytest.raises(urllib.error.HTTPError) as info:
             urllib.request.urlopen(start_req, timeout=5)
         assert info.value.code == 404
+        # 离线题（c2）遇到 not_started：代理补一次 start 后重试成功。
+        stub.fail_not_started = True
+        result = client.submit_flag("c2", "flag{x}")
+        assert result.correct is True
+        assert stub.starts == ["c2"]
+        stub.fail_not_started = False
+        assert stub.starts == ["c2"]
+        # 在线题（c1）不自动 start：环境只由 Dispatcher 控制。
         stub.fail_not_started = True
         with pytest.raises(PlatformHTTPError) as info:
-            client.submit_flag("c2", "flag{x}")
+            client.submit_flag("c1", "flag{x}")
         assert info.value.status == 502
-        assert stub.starts == []
+        assert stub.starts == ["c2"]
         stub.fail_not_started = False
         stub.fail_hard = True
         with pytest.raises(PlatformHTTPError) as info:

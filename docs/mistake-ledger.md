@@ -269,7 +269,7 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 症状 / 问题：`download_file` 对 `entry.url` 的绝对外部 URL 也带 `Authorization`/`BENCHMARK_TOKEN`；`platform_completed` 为 None 时 `_collect_results` 直接沿用图状态，`solved` 可能把未确认的图状态算成已解出。
 - 修复：已修：`ArenaPlatformClient._request` 仅在目标与 base_url 同源时发送 token 头；`_collect_results` 在平台状态不可用时把 completed 记为 `unverified_completed`，report 新增 `platform_confirmed`；`ModelConfig.extra_headers` 设 repr=False。
 - 测试：tests/test_platform.py::test_download_file_external_url_does_not_send_platform_token；tests/test_runner_e2e.py hosted profile 断言 completed 且不依赖 access/browser。
-- lint 规则：L028-platform-token-same-origin（arena.py 必须含 same_origin 且 include_auth=same_origin）；L029-unverified-completion（runner 必须含 unverified_completed 与 platform_confirmed；正反例见 tests/test_scripts.py::test_lint_platform_token_and_unverified_completion_rules）。
+- lint 规则：L028-platform-token-same-origin（arena.py 必须含 same_origin、include_auth=same_origin 与 same_host）；L029-unverified-completion（runner 必须含 unverified_completed 与 platform_confirmed；正反例见 tests/test_scripts.py::test_lint_platform_token_and_unverified_completion_rules）；L015 也检查 Dispatcher 使用 solved_provider/platform_solved 平台确认集合。
 - 状态：fixed
 
 ### M-021 离线题未 start 导致 submit 返回 409 challenge_not_started（严重）
@@ -279,9 +279,9 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 症状 / 问题：逆向工程01 离线解出 flag `rwctf{l1fe_1s_sh0rt_DO0_not_us3_rust}`，submit 两次 409 challenge_not_started（平台要求所有题 submit 前先 start）。
 - 根因：只有在线题由 OnlineEnvController 调 start_env；离线题从未 start；solver 自动 start 路径已按安全要求移除。
 - 证据：`docs/observations.md` OBS-ctr8-01；ctr-8 逆向工程01 f004。
-- 修复：已修：runner 在 `_stage_challenges` 对离线题预先调用 `platform_client.start_env`（失败记 `offline_start_error` 不阻断）。
-- 测试：tests/test_runner_e2e.py::test_runner_end_to_end（started 含 c-offline）、test_stage_challenges_starts_offline_and_logs_errors。
-- lint 规则：L030-offline-challenge-start（runner 必须含 `not challenge.online` 与 `platform_client.start_env`；正反例见 tests/test_scripts.py::test_lint_offline_challenge_start_rule）。
+- 修复：已修（根据 CI 审查改为收口到代理）：runner 不在 staging 启动任何题目；PlatformProxyServer.submit 仅对离线题（meta.online 为 False）在平台返回 not_started 时补一次平台 start 后重试；在线题仍只由 Dispatcher 控制（不自动 start）。
+- 测试：tests/test_platform.py::test_platform_proxy_and_submit_client（离线 c2 补 start、在线 c1 不补）。
+- lint 规则：L030-offline-challenge-start（runner 禁止 `not challenge.online` 启动环境；proxy 必须含 not_started + online 判断；正反例见 tests/test_scripts.py::test_lint_offline_challenge_start_rules）。
 - 状态：fixed
 
 ### M-022 附件下载同主机 http/https 被判非同源导致 401（ctr-7）
@@ -291,5 +291,15 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 症状 / 问题：附件条目 url 为 `http://cyber-arena.chaitin.cn/...` 而 API base 为 `https://`，`same_origin` 判定失败不发 token → 所有附件 401。
 - 修复：已修：同主机不同 scheme 时改用 base_url 下的 `/challenges/files` API 路径（不降级明文），外部主机不带凭据。
 - 测试：tests/test_platform.py::test_download_file_same_host_scheme_mismatch_uses_api_path；test_download_file_external_url_does_not_send_platform_token。
-- lint 规则：L028-platform-token-same-origin（保留 same_origin 检查）。
+- lint 规则：L028-platform-token-same-origin（arena.py 必须含 same_origin、include_auth=same_origin 与 same_host 回退）。
+- 状态：fixed
+
+### M-023 运行产物文件对所有 solver 可读（ctr-8 后 CI 审查）
+
+- 日期：2026-12-16
+- 来源：CI LLM 审查（agent2 INV-6）
+- 症状 / 问题：run_dir/runlog.jsonl（含事实与提示）、graph.db、dispatcher.json、report.json 默认 0644，独立 uid 的 solver 仍可读其他题/调度信息。
+- 修复：已修：run_dir chmod 0711（可穿越不可列目录），runlog/graph.db(+wal/shm)/report.json/dispatcher.json chmod 0600（仅 runner owner 可读写）；补权限测试。
+- 测试：tests/test_runner_e2e.py::test_run_artifacts_are_owner_only。
+- lint 规则：无法静态检测（由行为测试与运行验证覆盖）。
 - 状态：fixed

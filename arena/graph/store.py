@@ -6,6 +6,7 @@ reason 租约按项目排他；项目完成/重开是显式状态转换。所有
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import threading
 import time
@@ -139,6 +140,17 @@ class GraphStore:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
         self._conn.commit()
+        self._secure_files()
+
+    def _secure_files(self) -> None:
+        """把 SQLite 数据库及其 WAL/SHM 文件收紧为仅 owner 可读写（solver 以独立 uid 运行）。"""
+        if self.db_path == ":memory:":
+            return
+        for suffix in ("", "-wal", "-shm"):
+            path = Path(self.db_path + suffix)
+            if path.exists():
+                with contextlib.suppress(OSError):
+                    path.chmod(0o600)
 
     def close(self) -> None:
         with self._lock:

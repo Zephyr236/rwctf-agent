@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -126,6 +127,14 @@ def _solver_env(
     return env
 
 
+def _prepare_workdir(staging: Path, code: str, workdir: Path) -> None:
+    """为 solver lane 准备独立工作目录并复制题面/附件。"""
+    workdir.mkdir(parents=True, exist_ok=True)
+    source = staging / code
+    if source.exists():
+        shutil.copytree(source, workdir, dirs_exist_ok=True)
+
+
 def _stage_challenges(
     platform_client: PlatformClient,
     graph_client: GraphClient,
@@ -133,16 +142,8 @@ def _stage_challenges(
     challenges: list[ChallengeMeta],
     runlog: Callable[[str, dict[str, Any] | None], None],
 ) -> None:
-    """下载每题附件、写 challenge.md，并创建包含 origin/goal 的图项目。
-
-    平台要求每题（包括无容器的离线题）先 start 才能 submit；离线题不占在线环境槽位，这里统一预先 start。
-    """
+    """下载每题附件、写 challenge.md，并创建包含 origin/goal 的图项目。"""
     for challenge in challenges:
-        if not challenge.online:
-            try:
-                platform_client.start_env(challenge.code)
-            except PlatformError as exc:
-                runlog("offline_start_error", {"code": challenge.code, "error": str(exc)[:200]})
         staging_dir = staging / challenge.code
         staging_dir.mkdir(parents=True, exist_ok=True)
         downloaded: list[tuple[str, int]] = []
@@ -238,6 +239,27 @@ def _make_env_hint(platform_client: PlatformClient, graph_client: GraphClient) -
     return add_env_hint
 
 
+def _secure_file(path: Path) -> None:
+    """把运行产物文件收紧为仅 runner(owner) 可读写，避免其他 uid 的 solver 读取。"""
+    try:
+        path.chmod(0o600)
+    except OSError:
+        return
+
+
+def _prepare_run_dir(runs_dir: str, run_id: str) -> Path:
+    """创建 run 目录与受限权限：目录可穿越（solver 进入 work/），产物文件仅 runner 可读写。"""
+    run_dir = Path(runs_dir) / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        run_dir.chmod(0o711)
+    _secure_file(run_dir / "runlog.jsonl")
+    db_path = run_dir / "graph.db"
+    if db_path.exists():
+        _secure_file(db_path)
+    return run_dir
+
+
 def _make_runlog(path: Path) -> Callable[[str, dict[str, Any] | None], None]:
     lock = threading.Lock()
 
@@ -245,6 +267,7 @@ def _make_runlog(path: Path) -> Callable[[str, dict[str, Any] | None], None]:
         record = {"ts": _utc_now(), "kind": kind}
         if payload:
             record.update(payload)
+        _secure_file(path)
         with lock, open(path, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -352,10 +375,11 @@ def run_attempt(
         duration = max(1.0, min(duration, float(minutes) * 60.0))
     deadline = started + duration
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    run_dir = Path(config.runs_dir) / run_id
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = _prepare_run_dir(config.runs_dir, run_id)
     runlog = _make_runlog(run_dir / "runlog.jsonl")
     store = GraphStore(run_dir / "graph.db")
+    for name in ("graph.db", "graph.db-wal", "graph.db-shm"):
+        _secure_file(run_dir / name)
     graph_server = GraphServer(store)
     gateway: ModelGateway | None = None
     proxy_server: PlatformProxyServer | None = None
@@ -379,12 +403,6 @@ def run_attempt(
         staging = run_dir / "staging"
         _stage_challenges(platform_client, graph_client, staging, challenges, runlog)
 
-        def prepare_workdir(code: str, workdir: Path) -> None:
-            workdir.mkdir(parents=True, exist_ok=True)
-            source = staging / code
-            if source.exists():
-                shutil.copytree(source, workdir, dirs_exist_ok=True)
-
         probe = make_probe(config.resource_probe)
         solver_env = _solver_env(
             config,
@@ -401,7 +419,7 @@ def run_attempt(
             probe=probe,
             config=config.dispatcher,
             challenge_order=[challenge.code for challenge in challenges],
-            prepare_workdir=prepare_workdir,
+            prepare_workdir=lambda code, path: _prepare_workdir(staging, code, path),
             clock=clock,
             on_event=runlog,
         )
@@ -461,7 +479,9 @@ def run_attempt(
             "resources": resources_view,
             "last_allocation": last_allocation,
         }
-        (run_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        report_file = run_dir / "report.json"
+        report_file.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        _secure_file(report_file)
         runlog("run_finished", {"status": status, "solved": solved, "total": len(challenges)})
         log(f"run finished: status={status} solved={solved}/{len(challenges)} dir={run_dir}")
         return report

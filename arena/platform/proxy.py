@@ -131,9 +131,34 @@ class PlatformProxyServer:
         if self._on_event is not None:
             self._on_event(name, payload)
 
+    def _offline_meta(self, challenge: str) -> Any:
+        lister = getattr(self.platform, "list_challenges", None)
+        if not callable(lister):
+            return None
+        try:
+            for meta in lister():
+                if meta.code == challenge:
+                    return meta
+        except Exception:
+            return None
+        return None
+
     def submit(self, challenge: str, flag: str) -> dict[str, Any]:
-        """代提交 flag 并记录 submit 事件；不自动启动环境（环境启停只由 Dispatcher 决定）。"""
-        result = self.platform.submit_flag(challenge, flag)
+        """代提交 flag 并记录 submit 事件。
+
+        平台要求 submit 前先 start；若离线题（无在线容器）收到 not_started，代理补一次平台 start 后重试；
+        在线题的环境只由 Dispatcher 控制，不在此补启动（直接把错误返回 solver）。
+        """
+        try:
+            result = self.platform.submit_flag(challenge, flag)
+        except PlatformError as exc:
+            if "not_started" not in str(exc).lower():
+                raise
+            meta = self._offline_meta(challenge)
+            if meta is None or getattr(meta, "online", True):
+                raise
+            self.platform.start_env(challenge)
+            result = self.platform.submit_flag(challenge, flag)
         self._event(
             "submit",
             {"code": challenge, "correct": result.correct, "is_completed": result.is_completed},
