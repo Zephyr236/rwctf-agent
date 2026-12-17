@@ -171,6 +171,8 @@ Dispatcher 经 `OnlineEnvController` 调用 `start_env` / `close_env`；Worker �
 | `ARENA_UNHEALTHY_RETRY_S` | 否 | 默认 5.0；Worker 健康检查失败后的全局冷却重试间隔（秒） |
 | `ARENA_REJECTED_RETRY_S` | 否 | 默认 5.0；任务被拒绝后的 (project, task, worker) 冷却重试间隔（秒） |
 | `ARENA_ENV_SLOT_MAX_S` | 否 | 默认 0（关闭）；在线环境槽位单题最长持有秒数，超过后按顺序轮换给等待中的在线题（并取消原题运行中任务，写关闭/重建 Hint） |
+| `ARENA_PERSISTENT_SOLVER` | 否 | 默认 0（关闭）；开启后每题只运行一个持久 solver 会话（同一 session 跨任务 `--resume`），平台确认后由 Dispatcher 完成项目 |
+| `ARENA_SOLVE_TIMEOUT_S` | 否 | 默认 1800.0；持久 solver 单次进程运行超时（秒），超时后 kill 进程，下次任务恢复同一 session |
 | `ARENA_WORKER_HEALTHCHECK` | 否 | 默认 `startup_only`；可选 `startup_only` / `startup_and_task` / `disabled` |
 | `ARENA_PROMPT_GROUP` | 否 | 默认 `default`；prompt 模板组名 |
 | `ARENA_WORKER_NAME` | 否 | 默认 `arena-agent`；Worker 池名称（非空且唯一） |

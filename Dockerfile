@@ -13,10 +13,13 @@ RUN rm -f /etc/apt/sources.list.d/* \
     && printf 'deb http://kali.download/kali kali-rolling main contrib non-free non-free-firmware\n' > /etc/apt/sources.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
+        kali-linux-headless \
+        seclists wordlists \
         python3 python3-pip python3-pwntools \
         python3-z3 python3-sympy python3-numpy python3-scipy python3-pil \
         python3-pycryptodome python3-scapy python3-bs4 python3-lxml cython3 \
-        gcc g++ gdb binutils make clang \
+        python3-requests python3-httpx python3-flask python3-jwt python3-cryptography python3-openssl python3-rsa \
+        gcc g++ gdb binutils make clang libssl-dev libffi-dev \
         curl wget git unzip zip p7zip-full xxd file openssl \
         netcat-openbsd socat patchelf \
         nmap sqlmap tcpdump tshark radare2 \

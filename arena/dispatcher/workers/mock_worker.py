@@ -23,6 +23,7 @@ DEFAULT_OUTPUTS: dict[str, str] = {
     "explore_execute": json.dumps({"accepted": True, "data": {"description": "mock explore fact"}}),
     "explore_conclude": json.dumps({"accepted": True, "data": {"description": "mock explore conclude fact"}}),
     "reason": json.dumps({"accepted": True, "data": {}}),
+    "solve": json.dumps({"accepted": True, "data": {}}),
 }
 
 

@@ -166,3 +166,39 @@ def test_system_prompt_limits_target_scope() -> None:
     assert "Do not scan" in SYSTEM_PROMPT
     assert "out of scope" in SYSTEM_PROMPT
     assert "/proc/1" in SYSTEM_PROMPT
+
+
+def test_agent_compacts_long_history_and_repairs_dangling_tool_call(tmp_path: Path) -> None:
+    import arena.worker.agent as agent_mod
+
+    class Model:
+        def __init__(self) -> None:
+            self.calls: list[list[dict]] = []
+
+        def chat(self, messages, **_kwargs):
+            self.calls.append(messages)
+            return {"choices": [{"message": {"content": "done"}}]}
+
+    tools = WorkerTools(tmp_path, challenge="c1", platform=None)
+    agent = WorkerAgent(tmp_path, "long", Model(), tools)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "initial challenge context"},
+    ]
+    for index in range(12):
+        messages.append({"role": "assistant", "content": f"turn {index} " + ("x" * 60000)})
+        messages.append({"role": "tool", "tool_call_id": f"t{index}", "content": "ok " + ("y" * 1000)})
+    messages[-1] = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"id": "dangling", "type": "function", "function": {"name": "bash", "arguments": "{}"}}],
+    }
+    agent.session_path.parent.mkdir(parents=True, exist_ok=True)
+    agent.session_path.write_text(json.dumps(messages), encoding="utf-8")
+    sanitized = agent._load_messages(resume=True)
+    assert sanitized[-1]["role"] == "tool" and sanitized[-1]["tool_call_id"] == "dangling"
+    compacted = agent._compact_messages(sanitized)
+    total = sum(len(json.dumps(item, ensure_ascii=False)) for item in compacted)
+    assert total <= agent_mod.MAX_SESSION_CHARS + 20000
+    assert compacted[0]["role"] == "system" and "initial challenge context" in compacted[1]["content"]
+    assert any("Context compaction" in str(item.get("content")) for item in compacted)

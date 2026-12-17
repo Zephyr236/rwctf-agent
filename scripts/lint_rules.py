@@ -58,6 +58,7 @@ PROMPT_PLACEHOLDERS = {
     "explore.md": ("{graph_yaml}", "{intent_id}", "{intent_description}"),
     "explore_conclude.md": ("{graph_yaml}", "{intent_id}", "{intent_description}"),
     "reason.md": ("{graph_yaml}", "{fact_ids}", "{open_intents}", "{max_intents}"),
+    "solve.md": ("{origin}", "{goal}", "{hints}", "{graph_yaml}"),
 }
 PROMPT_CONTRACT_TOKENS = {
     "bootstrap.md": ('"accepted"', '"data"', '"fact"', '"complete"', "conclude-phase", "overrides"),
@@ -65,6 +66,7 @@ PROMPT_CONTRACT_TOKENS = {
     "explore.md": ('"accepted"', '"data"', '"description"', "conclude-phase", "overrides"),
     "explore_conclude.md": ('"accepted"', '"data"', '"description"', "conclude phase", "overrides"),
     "reason.md": ('"accepted"', '"data"', '"complete"', '"intents"'),
+    "solve.md": ('"accepted"', '"data"', '"fact"', '"complete"'),
 }
 DOCKERFILE_TOOLS = (
     "z3",

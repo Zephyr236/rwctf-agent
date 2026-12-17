@@ -15,6 +15,7 @@ class TasksConfig:
     reason_max_intents: int = 3
     explore_timeout_s: float = 900.0
     explore_conclude_timeout_s: float = 180.0
+    solve_timeout_s: float = 1800.0
 
     def validate(self) -> None:
         for name in (
@@ -23,6 +24,7 @@ class TasksConfig:
             "reason_timeout_s",
             "explore_timeout_s",
             "explore_conclude_timeout_s",
+            "solve_timeout_s",
         ):
             if float(getattr(self, name)) <= 0:
                 raise ValueError(f"{name} must be positive")
@@ -44,6 +46,7 @@ class RuntimeConfig:
     unhealthy_retry_s: float = 5.0
     rejected_retry_s: float = 5.0
     env_slot_max_s: float = 0.0
+    persistent_solver: bool = False
 
     def validate(self) -> None:
         for name in ("interval_s", "healthcheck_timeout_s", "unhealthy_retry_s", "rejected_retry_s"):
@@ -68,7 +71,7 @@ class WorkerConfig:
 
     name: str
     type: str = "agent_cli"
-    task_types: tuple[str, ...] = ("bootstrap", "reason", "explore")
+    task_types: tuple[str, ...] = ("bootstrap", "reason", "explore", "solve")
     max_running: int = 1
     priority: int = 0
     env: dict[str, str] = field(default_factory=dict)
@@ -78,7 +81,7 @@ class WorkerConfig:
             raise ValueError("worker name must not be empty")
         if not self.task_types:
             raise ValueError("worker task_types must not be empty")
-        allowed = {"bootstrap", "reason", "explore"}
+        allowed = {"bootstrap", "reason", "explore", "solve"}
         if any(item not in allowed for item in self.task_types):
             raise ValueError("unsupported worker task type")
         if int(self.max_running) < 1:

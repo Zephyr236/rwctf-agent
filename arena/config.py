@@ -271,6 +271,13 @@ def _required_int(environ: Mapping[str, str], name: str) -> int:
         raise ConfigError(f"{name} must be an integer") from exc
 
 
+def _bool(env: Mapping[str, str], name: str, default: bool = False) -> bool:
+    raw = env.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 def _load_runtime(env: Mapping[str, str], model: ModelConfig) -> RuntimeConfig:
     max_workers = _int(env, "ARENA_MAX_WORKERS", model.max_concurrency)
     return RuntimeConfig(
@@ -284,6 +291,7 @@ def _load_runtime(env: Mapping[str, str], model: ModelConfig) -> RuntimeConfig:
         unhealthy_retry_s=_float(env, "ARENA_UNHEALTHY_RETRY_S", 5.0),
         rejected_retry_s=_float(env, "ARENA_REJECTED_RETRY_S", 5.0),
         env_slot_max_s=_float(env, "ARENA_ENV_SLOT_MAX_S", 0.0),
+        persistent_solver=_bool(env, "ARENA_PERSISTENT_SOLVER", False),
     )
 
 
@@ -296,6 +304,7 @@ def _load_tasks(env: Mapping[str, str]) -> TasksConfig:
         reason_max_intents=_int(env, "ARENA_REASON_MAX_INTENTS", 3),
         explore_timeout_s=_float(env, "ARENA_EXPLORE_TIMEOUT_S", 900.0),
         explore_conclude_timeout_s=_float(env, "ARENA_EXPLORE_CONCLUDE_TIMEOUT_S", wrap_default),
+        solve_timeout_s=_float(env, "ARENA_SOLVE_TIMEOUT_S", 1800.0),
     )
 
 

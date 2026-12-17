@@ -47,6 +47,10 @@ class WorkerDriver(abc.ABC):
         """构造收尾阶段命令；session 必须复用 prepare_session() 的会话 id，返回 argv（实现可加 --resume）。"""
         raise NotImplementedError
 
+    def build_resume(self, worker: WorkerConfig, prompt: str, session: str) -> list[str]:
+        """构造恢复既有会话的命令；默认与 conclude 一致（同 --session-id + --resume）。"""
+        return self.build_conclude(worker, prompt, session)
+
     def extract_session(self, session: str | None, stdout: str, stderr: str) -> str | None:
         return session
 

@@ -27,6 +27,7 @@ from arena.dispatcher.tasks.bootstrap import run_bootstrap_task
 from arena.dispatcher.tasks.common import best_effort_release
 from arena.dispatcher.tasks.explore import run_explore_task
 from arena.dispatcher.tasks.reason import run_reason_task
+from arena.dispatcher.tasks.solve import run_solve_task
 from arena.dispatcher.workers.registry import get_driver
 from arena.graph.client import GraphClient
 from arena.graph.store import BOOTSTRAP_CREATOR, BOOTSTRAP_DESCRIPTION, GraphError
@@ -63,6 +64,7 @@ class DispatcherLoop:
         self.futures: dict[Future[str], RunningTask] = {}
         self.reason_checkpoints: dict[str, ReasonCheckpoint] = {}
         self._env_hold_started: dict[str, float] = {}
+        self._solver_retry_after: dict[str, float] = {}
         self.runtime_project_ids: set[str] = set()
         self.worker_unhealthy_until: dict[str, float] = {}
         self.worker_rejected_until: dict[tuple[str, str, str], float] = {}
@@ -178,6 +180,9 @@ class DispatcherLoop:
                 )
                 outcome = "failed"
             self._handle_outcome(task, outcome)
+            if task.task_type == "solve":
+                self._maybe_complete_on_platform(task.project_id, task.worker_name)
+                self._solver_retry_after[task.project_id] = self.clock() + 2.0
 
     def _handle_outcome(self, task: RunningTask, outcome: str) -> None:
         if outcome != "success":
@@ -340,11 +345,69 @@ class DispatcherLoop:
     def _running_project_count(self, active_ids: set[str]) -> int:
         return len(self.runtime_project_ids & active_ids)
 
+    def _maybe_complete_on_platform(self, project_id: str, worker_name: str) -> bool:
+        """持久 solver 模式：平台确认完成后把图项目置为 completed；失败只记日志。"""
+        if not callable(self.confirm_complete):
+            return False
+        try:
+            confirmed = bool(self.confirm_complete(project_id))
+        except Exception as exc:
+            LOG.warning("platform confirmation failed project=%s error=%s", project_id, str(exc)[:200])
+            return False
+        if not confirmed:
+            return False
+        try:
+            self.client.complete_project(project_id, ["origin"], "平台已确认挑战完成（persistent solver）", worker_name)
+            LOG.info("completed project via platform confirmation project=%s", project_id)
+            self._emit("project_completed", {"project": project_id, "worker": worker_name})
+            return True
+        except Exception as exc:
+            LOG.info("complete project skipped project=%s error=%s", project_id, str(exc)[:160])
+            return False
+
+    def _try_dispatch_solve(self, project_id: str) -> bool:
+        if self._project_running_task_count(project_id) >= 1:
+            return False
+        if self._solver_retry_after.get(project_id, 0.0) > self.clock():
+            return False
+        project = self.client.get_project(project_id)
+        if project["project"].get("status") != "active":
+            return False
+        if self._maybe_complete_on_platform(project_id, "dispatcher.solver"):
+            return False
+        worker, _blocked = self._select_worker(project_id, "solve")
+        if worker is None:
+            return False
+        export_yaml = str(self.client.export(project_id, "yaml"))
+        cancellation = TaskCancellation()
+        try:
+            future = self.executor.submit(
+                run_solve_task,
+                self.settings,
+                self.client,
+                self.backend,
+                project,
+                export_yaml,
+                worker,
+                cancellation,
+                confirm_complete=self.confirm_complete,
+            )
+        except Exception:
+            LOG.exception("failed to submit solve task project=%s", project_id)
+            return False
+        self.futures[future] = RunningTask(project_id, "solve", worker.name, cancellation)
+        self.runtime_project_ids.add(project_id)
+        LOG.info("dispatched solve project=%s worker=%s", project_id, worker.name)
+        self._emit("task_dispatched", {"project": project_id, "task": "solve", "worker": worker.name})
+        return True
+
     def _try_dispatch_project(self, summary: dict[str, Any]) -> bool:
         project_id = str(summary.get("id"))
         if project_id in self._online_set and project_id not in self._env_ready_codes:
             return False
         runtime = self.settings.runtime
+        if runtime.persistent_solver:
+            return self._try_dispatch_solve(project_id)
         if self._project_running_task_count(project_id) >= runtime.max_project_workers:
             return False
         project = self.client.get_project(project_id)
