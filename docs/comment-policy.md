@@ -79,8 +79,7 @@
 class CgroupProbe:
     """以容器 cgroup 限额为准；可用内存扣除可回收的 file/slab 缓存，swap 只展示不计入预算。"""
 
-    def snapshot(self) -> ResourceSnapshot:
-        ...
+    def snapshot(self) -> ResourceSnapshot: ...
 ```
 
 ```python

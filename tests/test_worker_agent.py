@@ -10,6 +10,7 @@ import pytest
 from arena.gateway import ModelError
 from arena.worker import cli
 from arena.worker.agent import WorkerAgent
+from arena.worker.prompts import SYSTEM_PROMPT
 from arena.worker.tools import WorkerTools
 
 
@@ -158,3 +159,10 @@ def test_cli_build_agent_and_main_paths(tmp_path: Path, monkeypatch, capsys) -> 
     monkeypatch.setattr(cli, "build_agent", lambda workdir, sid: (_ for _ in ()).throw(ValueError("bad cfg")))
     assert cli.main(["--session-id", "s", "--prompt", "p"]) == 2
     assert "worker config error" in capsys.readouterr().err
+
+
+def test_system_prompt_limits_target_scope() -> None:
+    assert "target_info" in SYSTEM_PROMPT
+    assert "Do not scan" in SYSTEM_PROMPT
+    assert "out of scope" in SYSTEM_PROMPT
+    assert "/proc/1" in SYSTEM_PROMPT

@@ -70,6 +70,9 @@ Dispatcher 是**确定性调度器**：调度循环（`DispatcherLoop`）不调�
   `submit_flag`、`target_info`。bash 支持前景执行/超时自动转后台（`ARENA_BASH_AUTO_BG_S`、`ARENA_BASH_MAX_TIMEOUT_S`）
   与后台 job 上限（`ARENA_JOBS_LIMIT`）；文件工具被限制在项目工作目录内；`submit_flag` 与 `target_info`
   经本地 Platform Proxy 访问平台；网络按环境注入的代理/直连方式访问在线靶机。
+  系统提示词限定访问范围：一般只需访问 `target_info` 返回的本题在线靶机地址；禁止扫描/访问平台网段其他
+  主机、其他题靶机、宿主/局域网/loopback 其他服务、公网主机或无关内网（这些无助于解题且越界）；多层题仅在
+  攻入靶机后探索该靶机环境内部可达的服务；bash 工具同时拦截明显越界片段。
 - 会话历史持久化在 `workspace/.arena/sessions/<session-id>.json`，使同一 session 可在任务超时/输出非法时
   `--resume` 进入收尾阶段（conclude）；历史加载失败时回退为新会话。
 - **任务与 JSON 契约**（`arena/dispatcher/contracts.py`；最终输出为单个 JSON 对象，正常为
