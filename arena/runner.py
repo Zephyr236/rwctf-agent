@@ -105,8 +105,8 @@ def _worker_env(
         {
             "ARENA_GATEWAY_URL": gateway_url,
             "ARENA_MODEL_NAME": config.model.name,
-            # Worker 客户端超时必须覆盖 gateway 的上游超时与全部重试，否则 gateway 重试期间 Worker 先超时。
-            "ARENA_MODEL_TIMEOUT_S": str(config.model.timeout_s * (config.model.max_retries + 1) + 30.0),
+            # Worker 客户端超时必须覆盖 gateway 排队/上游超时/重试；任务本身由外层任务超时终止进程。
+            "ARENA_MODEL_TIMEOUT_S": str(max(660.0, config.model.timeout_s * (config.model.max_retries + 1) + 120.0)),
             "ARENA_PLATFORM_PROXY_URL": platform_proxy_url,
             "ARENA_ATTEMPT_DEADLINE": repr(deadline),
             "ARENA_BASH_AUTO_BG_S": str(config.worker_cli.bash_auto_bg_s),
