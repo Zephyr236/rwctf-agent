@@ -36,10 +36,12 @@ class WorkerDriver(abc.ABC):
 
     @abc.abstractmethod
     def build_execute(self, worker: WorkerConfig, prompt: str, session: str | None) -> DriverResult:
+        """构造主阶段执行命令；session 为 prepare_session() 返回的会话 id（可为 None），返回 argv/env。"""
         raise NotImplementedError
 
     @abc.abstractmethod
     def build_conclude(self, worker: WorkerConfig, prompt: str, session: str) -> list[str]:
+        """构造收尾阶段命令；session 必须复用 prepare_session() 的会话 id，返回 argv（实现可加 --resume）。"""
         raise NotImplementedError
 
     def extract_session(self, session: str | None, stdout: str, stderr: str) -> str | None:

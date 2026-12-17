@@ -155,6 +155,11 @@ class DispatcherLoop:
             raise RuntimeError("no healthy workers available")
 
     def _validate_server_settings(self) -> None:
+        """校验服务端租约超时与 Dispatcher 心跳续租周期匹配。
+
+        Worker 心跳续租间隔等于 dispatcher interval，因此租约超时必须大于 interval，否则续租前就可能过期；
+        小于 2 倍 interval 时只警告，因为余量不足一次心跳周期，调度抖动可能造成租约误过期。
+        """
         settings = self.client.settings()
         interval = self.settings.runtime.interval_s
         for name in ("intent_timeout", "reason_timeout"):

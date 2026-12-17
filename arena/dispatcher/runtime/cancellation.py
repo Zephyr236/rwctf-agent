@@ -16,6 +16,7 @@ class TaskCancellation:
         self._reason: str | None = None
 
     def attach_process(self, process: ExecProcess | None) -> None:
+        """挂接进程；若取消已先发生则立即补发 cancel，避免新挂接进程漏掉取消信号。"""
         with self._lock:
             self._process = process
             reason = self._reason

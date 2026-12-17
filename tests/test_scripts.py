@@ -199,11 +199,24 @@ def test_lint_source_prompt_contract_rules() -> None:
 
 def test_lint_source_model_env_rules() -> None:
     config_path = "arena/config.py"
-    text = "ARENA_MODEL_MAX_CONCURRENCY = 8\nARENA_MODEL_INITIAL_CONCURRENCY = 0\n"
+    l016_tokens = (
+        "ARENA_MODEL_MAX_CONCURRENCY",
+        "ARENA_MAX_WORKERS",
+        "ARENA_MAX_RUNNING_PROJECTS",
+        "ARENA_MAX_PROJECT_WORKERS",
+        "ARENA_WORKER_MAX_RUNNING",
+    )
+    text = "\n".join(f"{token} = 1" for token in (*l016_tokens, "ARENA_MODEL_INITIAL_CONCURRENCY")) + "\n"
     _check(config_path, text, "L016-model-concurrency-env", False)
     _check(config_path, text, "L019-model-initial-concurrency-env", False)
-    _check(config_path, "ARENA_MODEL_INITIAL_CONCURRENCY = 0\n", "L016-model-concurrency-env", True)
-    _check(config_path, "ARENA_MODEL_MAX_CONCURRENCY = 8\n", "L019-model-initial-concurrency-env", True)
+    for token in l016_tokens:
+        _check(config_path, text.replace(token, "REMOVED"), "L016-model-concurrency-env", True)
+    _check(
+        config_path,
+        text.replace("ARENA_MODEL_INITIAL_CONCURRENCY", "REMOVED"),
+        "L019-model-initial-concurrency-env",
+        True,
+    )
 
 
 def test_lint_source_gateway_priority_rule() -> None:
@@ -231,6 +244,11 @@ def test_lint_source_contract_rule() -> None:
     _check(path, "def validate_reason_payload():\n    pass\nmax_intents = 3\n", rule, False)
     _check(path, "def validate_reason_payload():\n    pass\n", rule, True)
     _check(path, "max_intents = 3\n", rule, True)
+    reason_path = "arena/dispatcher/tasks/reason.py"
+    reason_good = "try:\n    pass\nfinally:\n    best_effort_release_reason(client, p, w)\n"
+    _check(reason_path, reason_good, rule, False)
+    _check(reason_path, "try:\n    pass\nfinally:\n    pass\n", rule, True)
+    _check(reason_path, "best_effort_release_reason(client, p, w)\n", rule, True)
 
 
 def test_lint_source_target_info_rule() -> None:
@@ -246,6 +264,11 @@ def test_lint_source_target_info_rule() -> None:
     _check(tools_path, "def _tool_target_info():\n    pass\n", rule, False)
     _check(tools_path, "TOOLS = ('target_info',)\n", rule, True)
     _check(tools_path, "TOOLS = ()\n", rule, True)
+    prompt_path = "arena/worker/prompts.py"
+    prompt_text = 'call target_info; "Environment restarts may change the address"\n'
+    _check(prompt_path, prompt_text, rule, False)
+    _check(prompt_path, "call target_info\n", rule, True)
+    _check(prompt_path, '"Environment restarts may change the address"\n', rule, True)
 
 
 def test_lint_source_limiter_debounce_rule() -> None:
@@ -259,7 +282,7 @@ def test_lint_source_limiter_debounce_rule() -> None:
 
 def test_lint_dockerfile_toolchain_rule() -> None:
     rule = "L027-image-ctf-toolchain"
-    tools = ("z3", "sympy", "pycryptodome", "scapy", "jq", "sqlite3", "hashcat", "john", "useradd")
+    tools = lint_rules.DOCKERFILE_TOOLS
     text = "RUN apt-get install " + " ".join(tools) + "\nENV ARENA_SOLVER_UID=1000\n"
     _check("Dockerfile", text, rule, False)
     for tool in tools:

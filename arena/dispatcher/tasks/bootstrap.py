@@ -64,7 +64,10 @@ def run_bootstrap_task(
     *,
     confirm_complete: Any,
 ) -> str:
-    """执行 bootstrap 主阶段；成功返回 complete，失败/超时按 Cairn 语义进入 conclude 收尾或释放 Intent。"""
+    """执行 bootstrap 主阶段；返回调度结果字符串（success/failed/cancelled/rejected/unhealthy）。
+
+    成功后目标已由平台确认并写入 complete；超时/解析失败按 Cairn 语义进入 conclude 收尾或释放 Intent。
+    """
     driver = get_driver(worker.type)
     task_started = time.perf_counter()
     runtime = settings.runtime

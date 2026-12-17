@@ -135,7 +135,7 @@ def validate_bootstrap_execute_payload(payload: dict[str, Any]) -> tuple[str, di
 
 
 def validate_bootstrap_conclude_payload(payload: dict[str, Any]) -> tuple[str, str | None]:
-    """校验 bootstrap 收尾阶段输出：只允许 fact。"""
+    """校验 bootstrap 收尾阶段输出：fact 必填；兼容 complete 字段但仅提取 fact。"""
     accepted, data = _unwrap_wrapped_payload(payload)
     if accepted is False:
         return "rejected", None

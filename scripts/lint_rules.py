@@ -66,7 +66,26 @@ PROMPT_CONTRACT_TOKENS = {
     "explore_conclude.md": ('"accepted"', '"data"', '"description"', "conclude phase", "overrides"),
     "reason.md": ('"accepted"', '"data"', '"complete"', '"intents"'),
 }
-DOCKERFILE_TOOLS = ("z3", "sympy", "pycryptodome", "scapy", "jq", "sqlite3", "hashcat", "john", "useradd")
+DOCKERFILE_TOOLS = (
+    "z3",
+    "sympy",
+    "pycryptodome",
+    "scapy",
+    "numpy",
+    "scipy",
+    "bs4",
+    "lxml",
+    "cython",
+    "jq",
+    "sqlite3",
+    "hashcat",
+    "john",
+    "fcrackzip",
+    "php-cli",
+    "mysql",
+    "clang",
+    "useradd",
+)
 
 
 def _violation(path: str, line: int, rule: str, message: str) -> dict[str, Any]:
@@ -271,8 +290,14 @@ def _lint_dispatch_and_env_rules(relpath: str, text: str) -> list[dict[str, Any]
             1,
             "L016-model-concurrency-env",
             text,
-            ("ARENA_MODEL_MAX_CONCURRENCY",),
-            "model concurrency must be injectable via env",
+            (
+                "ARENA_MODEL_MAX_CONCURRENCY",
+                "ARENA_MAX_WORKERS",
+                "ARENA_MAX_RUNNING_PROJECTS",
+                "ARENA_MAX_PROJECT_WORKERS",
+                "ARENA_WORKER_MAX_RUNNING",
+            ),
+            "model/task concurrency limits must be injectable via env",
         )
     if relpath == "arena/config.py":
         _append_missing(
@@ -415,6 +440,26 @@ def _lint_worker_and_component_rules(relpath: str, text: str, lines: list[str]) 
             text,
             ("target_info", "_tool_target_info"),
             "worker tools must expose target_info",
+        )
+    if relpath == "arena/worker/prompts.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L022-target-info-tool",
+            text,
+            ("target_info", "Environment restarts"),
+            "system prompt must require target_info and re-query after environment restarts",
+        )
+    if relpath == "arena/dispatcher/tasks/reason.py":
+        _append_missing(
+            violations,
+            relpath,
+            1,
+            "L021-contract-validation",
+            text,
+            ("finally:", "best_effort_release_reason"),
+            "reason worker must release its lease in finally",
         )
     if relpath == "arena/gateway.py":
         _append_missing(
