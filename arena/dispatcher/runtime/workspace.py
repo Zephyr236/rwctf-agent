@@ -107,11 +107,18 @@ class ProjectWorkspace:
         )
 
     def write_text_file(self, container_name: str, path: str, content: str) -> None:
-        """在工作区内写文件（图快照等），目录不存在时自动创建并归属项目 uid。"""
+        """在工作区内写文件（图快照等），目录不存在时自动创建并归属项目 uid。
+
+        目标必须是 workspace 内的绝对路径，越界路径直接拒绝。
+        """
         target = Path(path)
         if not target.is_absolute():
             raise ValueError(f"workspace file path must be absolute: {path}")
         workspace = Path(container_name)
+        try:
+            target.resolve().relative_to(workspace.resolve())
+        except ValueError as exc:
+            raise ValueError(f"workspace file path must stay inside workspace: {path}") from exc
         project_id = workspace.name
         uid, gid = self._identity(project_id)
         target.parent.mkdir(parents=True, exist_ok=True)

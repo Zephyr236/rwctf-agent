@@ -65,7 +65,14 @@ def _looks_like_explore_data(payload: dict[str, Any]) -> bool:
 def validate_reason_payload(
     payload: dict[str, Any], open_intents_empty: bool, max_intents: int
 ) -> tuple[str, dict[str, Any] | list[dict[str, Any]] | None]:
-    """校验 reason 输出：返回 complete / intents / noop / rejected。"""
+    """校验 reason 输出并返回 (kind, payload)。
+
+    - 支持 accepted/data 包装；accepted=false 返回 rejected。
+    - complete 与 intents 互斥；complete 需含 from/description。
+    - intents 为数组时逐项校验 from/description，超过 max_intents 截断；
+      open_intents_empty 时 intents 不能为空；无新方向且已有 open intent 时返回 noop。
+    - 校验失败抛出 ValueError（格式/字段/互斥/空 intents 约束）。
+    """
     accepted, data = _unwrap_wrapped_payload(payload)
     if accepted is False:
         return "rejected", None

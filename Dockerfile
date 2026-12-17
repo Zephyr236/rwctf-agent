@@ -15,7 +15,7 @@ RUN rm -f /etc/apt/sources.list.d/* \
     && apt-get install -y --no-install-recommends \
         python3 python3-pip python3-pwntools \
         python3-z3 python3-sympy python3-numpy python3-scipy python3-pil \
-        python3-pycryptodome python3-scapy python3-bs4 python3-lxml python3-cython \
+        python3-pycryptodome python3-scapy python3-bs4 python3-lxml cython3 \
         gcc g++ gdb binutils make clang \
         curl wget git unzip zip p7zip-full xxd file openssl \
         netcat-openbsd socat patchelf \

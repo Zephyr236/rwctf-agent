@@ -132,7 +132,14 @@ def test_reason_dispatch_intents_noop_complete_and_checkpoint(tmp_path: Path, se
             },
         }
     )
-    loop, events = make_loop(tmp_path, client, worker_env={"MOCK_REASON_OUTPUT": intents_payload})
+    runtime_one = RuntimeConfig(
+        interval_s=0.05,
+        max_workers=2,
+        max_running_projects=0,
+        max_project_workers=1,
+        worker_healthcheck="disabled",
+    )
+    loop, events = make_loop(tmp_path, client, worker_env={"MOCK_REASON_OUTPUT": intents_payload}, runtime=runtime_one)
     try:
         step(loop)
         assert len(loop.futures) == 1
@@ -142,9 +149,19 @@ def test_reason_dispatch_intents_noop_complete_and_checkpoint(tmp_path: Path, se
         assert [item["description"] for item in open_intents] == ["next one", "next two"]
         assert detail["project"]["reason"] is None
         assert loop.reason_checkpoints["c1"].open_intent_count == 0
-        # 新的 open intents 会优先以 explore 派发；reason 不因“刚新增 intent”重复触发。
+        # 新的 open intents 会优先以 explore 派发；仅认领最新一条（按 created_at/id），另一条保持未认领。
         step(loop)
-        assert any(payload["task"] == "explore" for name, payload in events if name == "task_dispatched")
+        explore_events = [
+            payload for name, payload in events if name == "task_dispatched" and payload.get("task") == "explore"
+        ]
+        assert len(explore_events) == 1
+        after_dispatch = client.get_project("c1")
+        open_after = [item for item in after_dispatch["intents"] if item["to"] is None]
+        newest = max(open_after, key=lambda item: (str(item.get("created_at") or ""), str(item.get("id"))))
+        assert newest["description"] == "next two"
+        assert explore_events[0]["intent"] == newest["id"]
+        assert newest.get("worker") is not None
+        assert sum(1 for item in open_after if item.get("worker") is None) == 1
         settle(loop)
 
         # 有 open intent 时 reason 可返回 noop（max_project_workers=1 确保只派发 reason，不并发 explore）。

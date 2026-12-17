@@ -24,7 +24,7 @@ Normal return example:
 - Do not output `complete` in this phase. Even if Goal is not achieved or you want to explain status, put that information into `fact.description` only.
 - `fact.description` must be an already confirmed objective factual conclusion. Do not output plans, guesses, or explanatory filler.
 - Do not include raw flag values in `fact.description`; submit candidate flags through the platform tool instead.
-- Do not put long data blobs in `fact.description`. Long data should be placed in a file and referenced from `description` instead.
+- Keep `fact.description` concise and self-contained: record the confirmed key objective results and evidence. Do not include long data blobs, and do not rely solely on workspace file paths because Facts must remain self-contained.
 
 # Context
 ## Origin

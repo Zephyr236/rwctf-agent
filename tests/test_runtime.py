@@ -131,6 +131,8 @@ def test_workspace_dirs_env_and_file_writes(tmp_path: Path) -> None:
     assert Path(target).read_text() == "graph: yes"
     with pytest.raises(ValueError):
         backend.write_text_file(name, "relative.yaml", "x")
+    with pytest.raises(ValueError, match="inside workspace"):
+        backend.write_text_file(name, str(tmp_path / "escape.yaml"), "x")
 
 
 def test_workspace_uid_assignment_without_chown(tmp_path: Path) -> None:

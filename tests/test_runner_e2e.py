@@ -138,6 +138,8 @@ def read_events(run_dir: Path) -> list[dict]:
 
 
 def test_runner_end_to_end_completes_and_reports(tmp_path: Path) -> None:
+    # 本测试用 mock worker 专注 runner 编排/报告/事件；真实 Worker CLI + ModelGateway 路径由
+    # tests/test_worker_cli_e2e.py::test_runner_with_real_worker_cli_and_gateway 覆盖。
     platform = FakePlatform(completed={"c-online", "c-offline"})
     config = make_config(tmp_path)
     report = run_attempt(

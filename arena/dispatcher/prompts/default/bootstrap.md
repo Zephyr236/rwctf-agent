@@ -23,7 +23,7 @@ Only return the following after you have confirmed that Goal has been satisfied:
 - `fact.description` must clearly state the confirmed key objective results (for example exploitation results, permission proofs, or other evidence that advances Goal).
 - `complete.description` should explain why the currently confirmed results are sufficient to prove that Goal has been achieved.
 - Do not include raw flag values in `description`; submit candidate flags through the platform tool instead.
-- Do not put long data blobs in `description`. Long data should be placed in a file and referenced from `description` instead.
+- Keep `fact.description` concise and self-contained: state the confirmed key objective results and evidence needed to advance Goal. Do not include long data blobs, and do not rely solely on workspace file paths because Facts must remain self-contained.
 
 # Context
 ## Origin
