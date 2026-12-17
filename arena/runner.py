@@ -17,7 +17,7 @@ from typing import Any
 
 from arena.config import EnvConfig
 from arena.dispatcher.allocator import SolverAllocator
-from arena.dispatcher.envcontrol import OnlineEnvController
+from arena.dispatcher.envcontrol import HINT_ENV_RECREATED, OnlineEnvController
 from arena.dispatcher.loop import Dispatcher
 from arena.gateway import ModelClient, ModelGateway
 from arena.graph.client import GraphClient
@@ -228,7 +228,7 @@ def _make_env_hint(platform_client: PlatformClient, graph_client: GraphClient) -
 
     def add_env_hint(code: str, content: str, creator: str) -> None:
         try:
-            if content.startswith("环境已重新创建") or content.startswith("环境启动"):
+            if content.startswith(HINT_ENV_RECREATED):
                 info = _challenge_target(platform_client, code)
                 if info.get("container_addr"):
                     content = f"{content} 当前 container_addr={', '.join(info['container_addr'])}"

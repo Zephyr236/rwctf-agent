@@ -417,7 +417,7 @@ def test_lint_source_new_regression_rules() -> None:
     good_loop = (
         'log("dispatcher unexpected error: boom")\nevent("x", {"traceback": tb})\n'
         "def _sticky_envs(self): pass\nhas_worker = 1\n"
-        "solved_provider = None\nplatform_solved = set()\n"
+        "solved_provider = None\nplatform_solved = set()\npath.chmod(0o600)\n"
     )
     assert lint_rules.lint_source("arena/dispatcher/loop.py", good_loop) == []
 
@@ -429,6 +429,7 @@ def test_lint_source_solver_home_isolation_rule() -> None:
     }
     good_runner = (
         'BASE_ENV_KEYS = ("PATH", "LANG")\nstatus = "unverified_completed"\nx = {"platform_confirmed": True}\n'
+        "_secure_file(p)\np.chmod(0o711)\n"
     )
     assert lint_rules.lint_source("arena/runner.py", good_runner) == []
     bad_alloc = "env = dict(self._env)\n"
@@ -480,7 +481,7 @@ def test_lint_source_secret_scrub_and_initial_concurrency_rules() -> None:
     }
     good_runner = (
         'BASE_ENV_KEYS = ("PATH",)\ndef _scrub_runtime_secrets():\n    pass\nARENA_SOLVER_TOKEN = 1\n'
-        'status = "unverified_completed"\nx = {"platform_confirmed": True}\n'
+        'status = "unverified_completed"\nx = {"platform_confirmed": True}\n_secure_file(p)\np.chmod(0o711)\n'
     )
     rules = {item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)}
     assert "L018-runner-secret-scrub" not in rules
@@ -588,7 +589,7 @@ def test_lint_platform_token_and_unverified_completion_rules() -> None:
     assert "L029-unverified-completion" in {
         item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)
     }
-    good_runner = 'status = "unverified_completed"\nx = {"platform_confirmed": True}\n'
+    good_runner = 'status = "unverified_completed"\nx = {"platform_confirmed": True}\n_secure_file(p)\np.chmod(0o711)\n'
     assert "L029-unverified-completion" not in {
         item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)
     }
@@ -606,4 +607,22 @@ def test_lint_offline_challenge_start_rules() -> None:
     proxy_good = 'path == "/target"\ndef target_info(self, c): pass\n"not_started"\ngetattr(meta, "online", True)\n'
     assert "L030-offline-challenge-start" not in {
         item["rule"] for item in lint_rules.lint_source("arena/platform/proxy.py", proxy_good)
+    }
+
+
+def test_lint_run_artifact_permission_rule() -> None:
+    bad_runner = "runlog = _make_runlog(path)\n"
+    rules = {item["rule"] for item in lint_rules.lint_source("arena/runner.py", bad_runner)}
+    assert "L031-run-artifact-permissions" in rules
+    good_runner = bad_runner + "_secure_file(path)\npath.chmod(0o711)\n"
+    assert "L031-run-artifact-permissions" not in {
+        item["rule"] for item in lint_rules.lint_source("arena/runner.py", good_runner)
+    }
+    bad_loop = "def tick(self): pass\n"
+    assert "L031-run-artifact-permissions" in {
+        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", bad_loop)
+    }
+    good_loop = "def tick(self): pass\npath.chmod(0o600)\n"
+    assert "L031-run-artifact-permissions" not in {
+        item["rule"] for item in lint_rules.lint_source("arena/dispatcher/loop.py", good_loop)
     }

@@ -15,6 +15,11 @@ from typing import Any
 
 from arena.platform.base import PlatformClient
 
+# Hint 文案前缀（runner 用它们判断是否需要回查并附加目标地址；集中定义避免分散字面量）。
+HINT_ENV_RECREATED = "环境已重新创建"
+HINT_ENV_CLOSED = "本环境已由调度器关闭"
+HINT_ENV_EXPIRING = "环境达到运行时长上限"
+
 
 @dataclass
 class EnvRecord:
@@ -96,13 +101,17 @@ class OnlineEnvController:
                 if rec.status == "ready":
                     if code not in wanted_set:
                         if self._on_hint is not None:
-                            self._safe_hint(code, "本环境已由调度器关闭（环境槽位轮换）。")
+                            self._safe_hint(code, f"{HINT_ENV_CLOSED}（环境槽位轮换）。")
                         self._schedule_close_locked(code, "not desired")
-                    elif rec.started_at is not None and now - rec.started_at >= self.env_duration_s:
+                    elif (
+                        self.env_duration_s > 0
+                        and rec.started_at is not None
+                        and now - rec.started_at >= self.env_duration_s
+                    ):
                         rec.status = "expired"
                         if self._on_hint is not None:
                             self._safe_hint(
-                                code, "环境达到运行时长上限即将关闭并重建，请重新查询平台获取新的目标地址。"
+                                code, f"{HINT_ENV_EXPIRING}即将关闭并重建，请重新查询平台获取新的目标地址。"
                             )
                         self._schedule_close_locked(code, "expired")
                 elif rec.status == "close_failed" and now >= rec.retry_after:
@@ -162,7 +171,7 @@ class OnlineEnvController:
                 if rec.epoch > 1 and self._on_hint is not None:
                     self._safe_hint(
                         code,
-                        "环境已重新创建（旧地址可能已失效），请重新查询平台获取新的目标地址。",
+                        f"{HINT_ENV_RECREATED}（旧地址可能已失效），请重新查询平台获取新的目标地址。",
                     )
             else:
                 rec.status = "closing"
@@ -210,7 +219,7 @@ class OnlineEnvController:
                 remaining = None
                 if rec.status == "ready" and rec.started_at is not None:
                     elapsed = max(0.0, now - rec.started_at)
-                    remaining = max(0.0, self.env_duration_s - elapsed)
+                    remaining = max(0.0, self.env_duration_s - elapsed) if self.env_duration_s > 0 else None
                 result[code] = {
                     "status": rec.status,
                     "started_at": rec.started_at,

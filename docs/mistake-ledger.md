@@ -301,5 +301,5 @@ CI 中的 Agent 5 会检查：本文件里每个 `fixed` 或可静态检测的�
 - 症状 / 问题：run_dir/runlog.jsonl（含事实与提示）、graph.db、dispatcher.json、report.json 默认 0644，独立 uid 的 solver 仍可读其他题/调度信息。
 - 修复：已修：run_dir chmod 0711（可穿越不可列目录），runlog/graph.db(+wal/shm)/report.json/dispatcher.json chmod 0600（仅 runner owner 可读写）；补权限测试。
 - 测试：tests/test_runner_e2e.py::test_run_artifacts_are_owner_only。
-- lint 规则：无法静态检测（由行为测试与运行验证覆盖）。
+- lint 规则：L031-run-artifact-permissions（runner 必须含 `_secure_file` 与 `0o711`；loop 必须含 `0o600`；正反例见 tests/test_scripts.py::test_lint_run_artifact_permission_rule）。
 - 状态：fixed

@@ -340,6 +340,24 @@ def _lint_ctr6_rules(relpath: str, text: str) -> list[dict[str, Any]]:
                 "proxy must only auto-start offline challenges on not_started; online env stays Dispatcher-only",
             )
         )
+    if relpath == "arena/runner.py" and ("_secure_file" not in text or "0o711" not in text):
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L031-run-artifact-permissions",
+                "runner must restrict run artifacts to owner-only (0600/0711)",
+            )
+        )
+    if relpath == "arena/dispatcher/loop.py" and "0o600" not in text:
+        violations.append(
+            _violation(
+                relpath,
+                1,
+                "L031-run-artifact-permissions",
+                "dispatcher.json must be written with owner-only permissions",
+            )
+        )
     if relpath == "arena/dispatcher/loop.py" and (
         "_sticky_envs" not in text or "_safe_hint" in text or "has_worker" not in text
     ):

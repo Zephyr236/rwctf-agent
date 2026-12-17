@@ -561,3 +561,16 @@ def test_env_controller_platform_429_cooldown_retry() -> None:
     controller.reconcile(["a"])
     assert len(platform.starts) == 2
     assert controller.state_view()["a"]["status"] == "ready"
+
+
+def test_env_controller_zero_duration_never_expires() -> None:
+    platform = FakeEnvPlatform()
+    clock = FakeClock()
+    controller = OnlineEnvController(platform, max_online=1, env_duration_s=0, spawn_threads=False, clock=clock)
+    controller.reconcile(["a"])
+    assert controller.state_view()["a"]["status"] == "ready"
+    assert controller.state_view()["a"]["remaining_s"] is None
+    clock.advance(100000.0)
+    controller.reconcile(["a"])
+    assert controller.state_view()["a"]["status"] == "ready"
+    assert platform.closes == []

@@ -563,7 +563,7 @@ def test_config_validation_branches() -> None:
     good_model = ModelConfig(name="m", base_url="u", api_key="k", allowed_models=("m",))
     for bad in (
         Limits(max_online_envs=-1, env_duration_s=1, attempt_duration_s=1),
-        Limits(max_online_envs=1, env_duration_s=0, attempt_duration_s=1),
+        Limits(max_online_envs=1, env_duration_s=-1, attempt_duration_s=1),
         Limits(max_online_envs=1, env_duration_s=1, attempt_duration_s=0),
     ):
         with pytest.raises(ConfigError):

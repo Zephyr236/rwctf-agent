@@ -80,8 +80,8 @@ class Limits:
     def validate(self) -> None:
         if self.max_online_envs < 0:
             raise ConfigError("max online envs must not be negative")
-        if self.env_duration_s <= 0:
-            raise ConfigError("env duration must be positive")
+        if self.env_duration_s < 0:
+            raise ConfigError("env duration must not be negative (0 means no expiry, rely on platform)")
         if self.attempt_duration_s <= 0:
             raise ConfigError("attempt duration must be positive")
 

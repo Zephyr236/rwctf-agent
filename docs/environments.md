@@ -134,7 +134,7 @@ Platform Adapter + Resource Probe** 进入；换环境只换这些变量/适配�
 | `ARENA_MODEL_EXTRA_HEADERS` | 否 | 追加到上游模型请求的 HTTP 头 JSON 对象（如自定义 User-Agent / 会话头），由当前环境注入 |
 | `ARENA_MODEL_INITIAL_CONCURRENCY` | 否 | 自适应并发初值（0 表示从硬上限起步）；网关按 429 反馈 AIMD 调整并在 /health 暴露有效并发 |
 | `ARENA_MAX_ONLINE_ENVS` | 是 | 在线环境并发上限 |
-| `ARENA_ENV_DURATION_S` | 是 | 单题环境时长上限（秒） |
+| `ARENA_ENV_DURATION_S` | 是 | 单题环境本地到期时长（秒）；`0` 表示不主动到期（环境一直开到 Dispatcher 主动关闭或 attempt 结束；平台未声明单题时长上限时用 0） |
 | `ARENA_ATTEMPT_DURATION_S` | 是 | attempt 时长上限（秒） |
 | `ARENA_TARGET_PROXY` | 否 | 访问在线靶机的代理（如 `socks5h://...`）；runner 转成 solver 子进程的代理环境变量，runner 自身不走该代理 |
 | `ARENA_RESOURCE_PROBE` | 否（默认 `host`） | `host` / `cgroup` |
