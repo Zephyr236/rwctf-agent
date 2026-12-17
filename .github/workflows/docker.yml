@@ -13,7 +13,7 @@ jobs:
         run: docker build -t rwctf-agent:ci .
       - name: Smoke test image imports and entrypoint wiring
         run: |
-          docker run --rm --entrypoint python3 rwctf-agent:ci -c "import arena, arena.runner, arena.solver.worker; print('imports ok')"
+          docker run --rm --entrypoint python3 rwctf-agent:ci -c "import arena, arena.runner, arena.worker.cli; print('imports ok')"
           docker run --rm --entrypoint python3 rwctf-agent:ci -m compileall -q /opt/arena/arena /opt/arena/scripts
       - name: Show image size
         run: docker image ls rwctf-agent:ci

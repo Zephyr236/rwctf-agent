@@ -49,7 +49,7 @@ def test_schemas_and_dispatch_errors(tmp_path: Path) -> None:
 
 def test_bash_foreground_background_output_and_kill(tmp_path: Path) -> None:
     tools = make_tools(tmp_path, bash_auto_bg_s=0.2, bash_max_timeout_s=5, jobs_limit=1)
-    result = json.loads(tools.execute("bash", {"command": "echo hello"}))
+    result = json.loads(tools.execute("bash", {"command": "echo hello", "timeout_s": 5}))
     assert result["exit_code"] == 0 and "hello" in result["output"]
     bad_timeout = json.loads(tools.execute("bash", {"command": "echo x", "timeout_s": -1}))
     assert "timeout_s" in bad_timeout["error"]
