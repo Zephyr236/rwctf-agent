@@ -355,6 +355,7 @@ def test_workspace_chown_paths_without_privileges(tmp_path: Path, monkeypatch) -
     target = str(ws / ".arena" / "graphs" / "phase" / "graph.yaml")
     backend.write_text_file(str(ws), target, "content")
     assert Path(target).read_text() == "content"
+    assert (Path(target).stat().st_mode & 0o077) == 0
     # OSError paths are swallowed: helpers return None without raising and state stays usable.
     monkeypatch.setattr(
         "arena.dispatcher.runtime.workspace.os.chown",

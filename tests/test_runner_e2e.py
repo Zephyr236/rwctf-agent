@@ -49,7 +49,8 @@ class FakePlatform:
                 "container_addr": ["10.0.0.1:80"],
                 "data_plane": True,
                 "container_status": "running",
-                "is_completed": "c-online" in self.completed,
+                # 在线题在环境启动前不会报告已完成（真实平台语义）；completed 集合用于确认门控。
+                "is_completed": "c-online" in self.completed and "c-online" in self.started,
             }
         )
         offline = ChallengeMeta.from_payload(
@@ -245,10 +246,16 @@ def test_runner_hosted_profile_artifacts_permissions_and_platform_error(tmp_path
     )
     assert report["status"] == "completed" and report["solved"] == 2
     run_dir = tmp_path / "runs" / "hosted"
-    assert (run_dir.stat().st_mode & 0o111) == 0o111
+    assert (run_dir.stat().st_mode & 0o777) == 0o711
     for name in ("runlog.jsonl", "graph.db", "report.json"):
         path = run_dir / name
         assert (path.stat().st_mode & 0o077) == 0
+    for name in ("graph.db-wal", "graph.db-shm"):
+        wal = run_dir / name
+        if wal.exists():
+            assert (wal.stat().st_mode & 0o077) == 0
+    snapshots = list((run_dir / "workspaces").glob("*/.arena/graphs/*/graph.yaml"))
+    assert all((path.stat().st_mode & 0o077) == 0 for path in snapshots)
 
     error_platform = FakePlatform(completed=set())
     error_platform.checker_error = True
