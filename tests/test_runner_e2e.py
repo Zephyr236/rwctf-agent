@@ -237,7 +237,7 @@ def test_runner_end_to_end(tmp_path: Path, model_server: ModelServer) -> None:
     assert platform.started == ["c-online"]
     assert platform.closed == ["c-online"]
     run_dir = tmp_path / "runs" / "e2e"
-    for name in ("report.json", "dispatcher.json", "runlog.jsonl", "graph.db"):
+    for name in ("report.json", "dispatcher.json", "env-state.json", "runlog.jsonl", "graph.db"):
         assert (run_dir / name).exists(), name
     assert (run_dir / "staging" / "c-offline" / "challenge.md").exists()
     assert (run_dir / "staging" / "c-offline" / "files" / "a.txt").read_text(encoding="utf-8") == "hello"
@@ -254,6 +254,9 @@ def test_runner_end_to_end(tmp_path: Path, model_server: ModelServer) -> None:
     assert "run_started" in kinds and "run_finished" in kinds
     assert "files_error" in kinds and "download_error" in kinds
     assert any("run finished" in line for line in logs)
+    assert report["elapsed_s"] > 0
+    assert report["gateway"]["errors"] == 0
+    assert report["resources"]["total_mb"] > 0
 
 
 def test_hosted_profile_runs_without_browser_use(tmp_path: Path, model_server: ModelServer) -> None:

@@ -237,6 +237,17 @@ class Dispatcher:
                 result.append(code)
         return result[: self.env_controller.max_online]
 
+    def _write_env_state(self) -> None:
+        """把当前环境状态快照写入 dispatcher.json 同目录的 env-state.json（仅 runner 可读）。"""
+        if self.dispatcher_json_path is None:
+            return
+        path = Path(self.dispatcher_json_path).with_name("env-state.json")
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(self.env_controller.state_view(), ensure_ascii=False, indent=2), encoding="utf-8")
+        with contextlib.suppress(OSError):
+            tmp.chmod(0o600)
+        os.replace(tmp, path)
+
     def tick(self) -> dict[str, Any] | None:
         """执行一次调度：构建状态→调模型→校验补全→调和环境与 solver→写 dispatcher.json。"""
         state_text, _state, solved = self.build_state()
@@ -286,6 +297,7 @@ class Dispatcher:
             "applied": summary,
         }
         self._write_dispatcher_json(payload)
+        self._write_env_state()
         self._event("dispatcher_decision", payload)
         allocation_text = ", ".join(f"{code[:8]}x{count}" for code, count in allocation["solvers"].items() if count > 0)
         self.log(

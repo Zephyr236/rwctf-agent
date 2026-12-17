@@ -202,6 +202,7 @@ class SolverAllocator:
             # 非 root 开发环境无法 setuid：退回到同 uid 运行，但仍保留独立 workdir/HOME/TMPDIR。
             if "user" not in extra and "group" not in extra:
                 raise
+            self._emit("solver_privilege_fallback", {"worker_id": worker_id, "uid": solver_uid})
             with open(log_path, "ab") as log_handle:
                 proc = self._popen(
                     command,

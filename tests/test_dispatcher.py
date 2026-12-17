@@ -47,6 +47,14 @@ def test_parse_allocation_valid_and_clamping() -> None:
     )
     result = parse_allocation(text, codes=codes, online_codes=online, max_envs=2)
     assert result == {"solvers": {"ch1": 2, "ch2": 1, "ch3": 0}, "envs": ["ch1", "ch3"], "reason": "test reason"}
+    # 在线题数超过并发上限时 envs 必须被截断到 max_envs。
+    clamped = parse_allocation(
+        json.dumps({"solvers": {"ch1": 1, "ch3": 1}, "envs": ["ch1", "ch3"], "reason": "x"}),
+        codes=["ch1", "ch3"],
+        online_codes=["ch1", "ch3"],
+        max_envs=1,
+    )
+    assert clamped["envs"] == ["ch1"]
 
 
 def test_parse_allocation_types_and_fallbacks() -> None:
@@ -364,6 +372,7 @@ def test_dispatcher_tick_valid_and_persist(tmp_path: Path, graph_client: GraphCl
     assert saved["solvers"] == {"ch1": 2, "ch2": 1}
     assert saved["applied"]["spawned"] == 0
     assert any(event[0] == "dispatcher_decision" for event in events)
+    assert (tmp_path / "env-state.json").exists()
 
 
 def test_dispatcher_fills_missing_codes_and_reuses_on_invalid(tmp_path: Path, graph_client: GraphClient) -> None:

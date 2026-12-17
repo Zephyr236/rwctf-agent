@@ -1,6 +1,8 @@
 """Runner 侧平台代理：solver 只访问本机代理提交 flag / 查询完成状态，不接触平台 token（INV-8）。
 
-环境启停只能由 Dispatcher 经 runner 直接调用平台 API；代理不向 solver 暴露启动环境接口。
+在线环境的启停只由 Dispatcher 经 runner 直接调用平台 API；代理不向 solver 暴露启动环境接口。
+唯一例外：离线题（无在线容器）平台同样要求 submit 前先 start，代理在收到 not_started 时仅对离线题补一次
+平台 start 后重试（不占在线环境并发名额）。
 """
 
 from __future__ import annotations

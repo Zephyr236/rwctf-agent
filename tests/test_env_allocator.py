@@ -523,3 +523,41 @@ def test_runner_env_hint_appends_target_address(tmp_path: Path) -> None:
     finally:
         server.stop()
         store.close()
+
+
+def test_env_controller_platform_429_cooldown_retry() -> None:
+    from arena.platform.base import PlatformHTTPError
+
+    class CooldownPlatform(FakeEnvPlatform):
+        def __init__(self) -> None:
+            super().__init__()
+            self.first = True
+
+        def start_env(self, code: str) -> dict:
+            self.starts.append(code)
+            if self.first:
+                self.first = False
+                raise PlatformHTTPError(429, '{"code":"environment_cooldown","retryAfterSeconds":5}')
+            return {"unique_code": code}
+
+    platform = CooldownPlatform()
+    clock = FakeClock()
+    events: list[tuple[str, dict]] = []
+    controller = OnlineEnvController(
+        platform,
+        max_online=1,
+        env_duration_s=30.0,
+        retry_s=5.0,
+        clock=clock,
+        on_event=lambda name, payload: events.append((name, payload)),
+        spawn_threads=False,
+    )
+    controller.reconcile(["a"])
+    assert controller.state_view()["a"]["status"] == "failed"
+    assert any(name == "env_start_failed" for name, _ in events)
+    controller.reconcile(["a"])
+    assert len(platform.starts) == 1
+    clock.advance(6.0)
+    controller.reconcile(["a"])
+    assert len(platform.starts) == 2
+    assert controller.state_view()["a"]["status"] == "ready"
