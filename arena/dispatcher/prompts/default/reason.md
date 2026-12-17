@@ -4,7 +4,9 @@ You need to judge two things:
 1. Whether the current facts already satisfy Goal
 2. If not, whether new intents should currently be proposed
 
-You may use your workspace tools if needed to verify the goal (for example to submit or check platform status).
+The complete graph snapshot is already provided inline below. Do not call tools to read files or explore
+the workspace; decide from the context and return the JSON object immediately. Only use a tool if you
+truly need to verify a candidate flag or platform status.
 
 # Output Requirements
 Return only one raw JSON object. Do not output anything else. The JSON must be valid, including proper escaping of quotation marks.

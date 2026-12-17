@@ -69,15 +69,13 @@ def worker_env_with_phase(env: dict[str, str], phase: str) -> dict[str, str]:
 
 
 def write_graph_snapshot_reference(backend: ProjectWorkspace, workspace: str, graph_yaml: str, *, phase: str) -> str:
-    """把图 YAML 快照写入项目工作区文件，返回供 prompt 引用的路径说明。"""
+    """把图 YAML 快照写入项目工作区文件存档，并返回内联 YAML 供 prompt 直接使用。
+
+    直接嵌入快照可避免 Worker 为读取快照额外调用工具（省掉一整轮模型请求并降低超时风险）。
+    """
     path = f"{workspace}/.arena/graphs/{phase}-{uuid.uuid4().hex[:12]}/graph.yaml"
     backend.write_text_file(workspace, path, graph_yaml)
-    return (
-        "The graph YAML snapshot is stored in this file inside the current workspace:\n\n"
-        f"{path}\n\n"
-        "Before using the graph, read the entire file and treat its contents as the YAML snapshot "
-        "for this Graph section."
-    )
+    return graph_yaml
 
 
 def run_worker_process(
